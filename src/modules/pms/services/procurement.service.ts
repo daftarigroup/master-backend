@@ -254,6 +254,7 @@ export class PMSProcurementService {
     if (vendors.length === 0) throw new ApiError(400, 'At least one vendor quote is required');
     vendors.forEach((v: any, i: number) => {
       if (!String(v?.vendor_name || '').trim()) throw new ApiError(400, `Vendor #${i + 1}: vendor_name is required`);
+      if (!(Number(v?.rate) > 0)) throw new ApiError(400, `Vendor #${i + 1}: rate must be greater than 0`);
     });
 
     return prisma.$transaction(async (tx) => {
@@ -266,7 +267,7 @@ export class PMSProcurementService {
         data: vendors.map((v: any) => ({
           indent_id: id,
           vendor_name: String(v.vendor_name).trim(),
-          rate: 0, // basic rate is no longer taken at this stage (the approved rate is set later)
+          rate: Number(v.rate), // quoted rate per unit
           gst_percent: Number(v.gst_percent) || 0,
           payment_terms: v.payment_terms || null,
           delivery_days: v.delivery_days ? Number(v.delivery_days) : null,

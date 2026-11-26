@@ -223,7 +223,9 @@ export class PMSRepository {
   }
 
   async updateActual(entryId: string | number | bigint, data: any) {
-    const id = BigInt(String(entryId));
+    const key = String(entryId);
+    const row = await prisma.pMSProjectActual.findFirst({ where: { entry_id: key }, select: { id: true } });
+    const id = row ? row.id : BigInt(key);
     return prisma.pMSProjectActual.update({
       where: { id },
       data,

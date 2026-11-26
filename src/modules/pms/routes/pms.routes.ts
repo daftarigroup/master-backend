@@ -1,4 +1,7 @@
-import { Router } from 'express';
+import { Router, Request, Response } from 'express';
+import { asyncHandler } from '../../../utils/asyncHandler';
+import { currentUserContext } from '../../../utils/currentUser';
+import { equipmentOnboardingService } from '../services/equipmentOnboarding.service';
 import { projectController } from '../controllers/project.controller';
 import { minorController } from '../controllers/minor.controller';
 import { executionController } from '../controllers/execution.controller';
@@ -11,6 +14,15 @@ import { validate } from '../../../middleware/validate.middleware';
 import { createProjectSchema, updateProjectSchema, createMinorSchema } from '../validators/project.validator';
 
 const router = Router();
+
+// ==================== EQUIPMENT ONBOARDING (Asset module) ====================
+router.get('/equipment-onboarding', asyncHandler(async (_req: Request, res: Response) => {
+  res.json({ success: true, data: await equipmentOnboardingService.list() });
+}));
+router.post('/equipment-onboarding', asyncHandler(async (req: Request, res: Response) => {
+  const data = await equipmentOnboardingService.onboard(req.body, currentUserContext(req as any));
+  res.status(201).json({ success: true, data });
+}));
 
 // ==================== PROJECTS ====================
 router.get('/projects', projectController.list);
