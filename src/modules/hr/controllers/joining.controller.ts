@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { prisma } from '../../../database/prisma';
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
+import { ensureEmployeeLogin } from '../services/employeeLogin.service';
 import { HrAuditService } from '../services/hrAudit.service';
 import { BulkImportResultDto, AccountLinkFieldDiff } from '../types/joining.types';
 
@@ -372,6 +373,8 @@ export class JoiningController {
             status: 'active',
           },
         });
+
+        if (!matchedUser) await ensureEmployeeLogin(prisma, newEmp);
 
         result.created.push({
           row: r.row,

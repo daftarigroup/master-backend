@@ -421,6 +421,9 @@ export class AttendanceController {
     const date = now.toISOString().slice(0, 10);
     const checkIn = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
+    // Mobile app 'Half Day' button sends halfDay: true
+    const status = req.body?.halfDay ? 'half-day' : 'present';
+
     const record = await prisma.hrAttendance.upsert({
       where: {
         employee_id_date: { employee_id: employeeId, date },
@@ -429,13 +432,13 @@ export class AttendanceController {
         employee_id: employeeId,
         date,
         check_in: checkIn,
-        status: 'present',
+        status: status,
         working_hours: 0,
         overtime: 0,
       },
       update: {
         check_in: checkIn,
-        status: 'present',
+        status: status,
       },
       include: { employee: { include: { department: true } } },
     });
@@ -625,6 +628,21 @@ export class AttendanceController {
         attendance: this.formatAttendance(result.attendance),
       },
     });
+  });
+
+  /**
+   * POST /attendance/self-punch
+   * Mobile app: a logged-in employee punches for THEMSELVES. The employee is resolved only from the
+   * JWT user (user_id / email), never from the request body, so nobody can punch for someone else.
+   */
+  selfPunch = asyncHandler(async (req: Request, res: Response, next: any) => {
+    const user = (req as any).user;
+    const emp = user?.id && /^\d+$/.test(String(user.id))
+      ? await prisma.employee.findFirst({ where: { user_id: BigInt(user.id), status: 'active' } })
+      : null;
+    if (!emp) throw new ApiError(403, 'No employee profile is linked to this login. Contact HR.');
+    req.body = { ...req.body, employeeId: emp.employee_id, submittedBy: emp.name };
+    return this.submitPunch(req, res, next);
   });
 
   /**

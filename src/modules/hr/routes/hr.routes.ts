@@ -173,6 +173,7 @@ router.get(['/attendance/config'], requireRole(...ANY_ROLE), attendanceControlle
 router.put(['/attendance/config'], requireRole(...ADMIN_ROLES), validate(updateAttendanceConfigSchema), attendanceController.updateConfig);
 router.post(['/attendance/checkin'], requireRole(...ANY_ROLE), attendanceController.checkin);
 router.patch(['/attendance/checkout'], requireRole(...ANY_ROLE), attendanceController.checkout);
+router.post(['/attendance/self-punch'], requireRole(...ANY_ROLE), attendanceController.selfPunch);
 router.post(['/attendance/punch'], requireRole(...ADMIN_ROLES), attendanceController.submitPunch);
 router.get(['/attendance/punches'], requireRole(...ANY_ROLE), attendanceController.listPunches);
 

@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { prisma } from '../../../database/prisma';
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
+import { ensureEmployeeLogin } from '../services/employeeLogin.service';
 import { FirmScopedRequest, assertFirmAllowed } from '../../checklist/middleware/scopeToFirmAccess.middleware';
 
 export class EmployeeController {
@@ -234,6 +235,8 @@ export class EmployeeController {
         home_firm: true,
       },
     });
+
+    if (!employee.user_id) await ensureEmployeeLogin(prisma, employee);
 
     res.status(201).json({
       success: true,

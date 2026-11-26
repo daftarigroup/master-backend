@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { prisma } from '../../../database/prisma';
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
+import { ensureEmployeeLogin } from '../services/employeeLogin.service';
 import { HrAuditService } from '../services/hrAudit.service';
 import { loadIndents } from './indent.controller';
 
@@ -579,6 +580,8 @@ export class CandidateController {
             offer_letter_issued: true,
           },
         });
+
+        await ensureEmployeeLogin(tx, emp);
 
         // Link joining to employeeId
         if (joining) {
