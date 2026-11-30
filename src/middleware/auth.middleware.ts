@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { config } from '../config';
 import { ApiError } from '../utils/ApiError';
+import { prisma } from '../database/prisma';
 
 export interface AuthenticatedRequest extends Request {
   user?: {
@@ -18,9 +19,18 @@ export const authenticateJWT = (req: AuthenticatedRequest, res: Response, next: 
   if (authHeader) {
     const token = authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : authHeader;
 
-    jwt.verify(token, config.jwt.secret, (err: any, user: any) => {
+    jwt.verify(token, config.jwt.secret, async (err: any, user: any) => {
       if (err) {
         return next(new ApiError(403, 'Forbidden: Invalid or expired token'));
+      }
+      // Head Office covers every project, including ones created after login, so the list is read per request.
+      if (user?.role === 'HO') {
+        try {
+          const firms = await prisma.firm.findMany({ select: { id: true } });
+          user.permittedFirms = firms.map((f) => String(f.id));
+        } catch (e) {
+          return next(e);
+        }
       }
       req.user = user;
       next();

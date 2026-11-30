@@ -27,7 +27,7 @@ export class ProjectController {
 
   delete = asyncHandler(async (req: Request, res: Response) => {
     const user = (req as any).user;
-    const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.administrate === true;
+    const isSuperAdmin = user?.role === 'SUPER_ADMIN';
     if (!isSuperAdmin) {
       throw new ApiError(403, 'Forbidden: Admin access required to delete projects');
     }

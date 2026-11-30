@@ -7,8 +7,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../../database/prisma';
 import { ApiError } from '../../../utils/ApiError';
-import { UserAuthContext } from '../../../utils/currentUser';
-import { isAdminRole } from '../../../middleware/requireCostAccess';
+import { UserAuthContext, hasEditTick } from '../../../utils/currentUser';
 import { loadMachineInScope, requireUserId, resolveMachineWriteFirm } from '../../fleet/services/common';
 import { dueForMachines } from '../../fleet/services/serviceDue.service';
 import { workOrderService } from './workOrder.service';
@@ -48,7 +47,7 @@ function mapSchedule(s: Prisma.MachineServiceScheduleGetPayload<{ include: { tem
 const SCHEDULE_INCLUDE = { template: { select: { id: true, name: true } } } as const;
 
 async function assertMayManage(ctx: UserAuthContext) {
-  if (!isAdminRole(ctx.role)) throw ApiError.forbidden('Only an admin can change service schedules');
+  if (!hasEditTick(ctx, 'maint_records')) throw ApiError.forbidden('Only an admin can change service schedules');
 }
 
 async function assertTemplate(firmId: bigint, templateId: string | null | undefined) {
@@ -141,7 +140,7 @@ export const scheduleService = {
     if (!schedule || !schedule.isActive) throw ApiError.notFound('Schedule not found');
     const machine = await loadMachineInScope(prisma, ctx, schedule.machineId);
     if (machine.ownershipType === 'RENTED') throw ApiError.badRequest('A hired machine is not maintenance-tracked');
-    if (!isAdminRole(ctx.role)) {
+    if (!hasEditTick(ctx, 'maint_records')) {
       const a = await prisma.machineAssignment.findFirst({ where: { machineId: machine.id, endedAt: null }, select: { responsibleUserId: true } });
       const mine = a?.responsibleUserId === userId || machine.defaultResponsibleId === userId;
       if (!mine) throw ApiError.forbidden('Only an admin or the machine\'s responsible person can schedule a service');

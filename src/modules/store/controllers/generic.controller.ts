@@ -4,6 +4,7 @@ import { LRUCache } from 'lru-cache';
 import crypto from 'crypto';
 import { prisma } from '../../../database/prisma';
 import { asyncHandler } from '../../../utils/asyncHandler';
+import { limitedFirmIds } from '../../../middleware/pageAccess';
 import { ApiError } from '../../../utils/ApiError';
 import { SequenceService } from '../services/sequence.service';
 import { SchedulePlannerService } from '../services/schedulePlanner.service';
@@ -175,26 +176,66 @@ export function clearAllQueryCache() {
   console.log(`🧹 [CACHE INVALIDATED] Cleared entire queryCache.`);
 }
 
+// JSON body and ETag are computed once per payload and reused on cache hits.
+const serialised = new WeakMap<object, { body: string; etag: string }>();
+
 /**
  * Helper to attach ETag and Cache-Control headers, and handle 304 Not Modified
  */
-function sendCachedResponse(req: Request, res: Response, table: string, responseData: any) {
-  // Prevent browser disk/memory caching so frontend always fetches real-time updates immediately,
-  // while backend LRU queryCache provides ultra-fast in-memory responses for un-mutated data.
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
+function sendCachedResponse(req: Request, res: Response, responseData: any) {
+  // The browser may keep a copy but must revalidate every time; unchanged data costs a 304.
+  res.setHeader('Cache-Control', 'private, no-cache');
 
-  // Strong MD5 ETag
-  const etag = `"${crypto.createHash('md5').update(JSON.stringify(responseData)).digest('hex')}"`;
-  res.setHeader('ETag', etag);
+  let entry = serialised.get(responseData);
+  if (!entry) {
+    const body = JSON.stringify(responseData);
+    entry = { body, etag: `"${crypto.createHash('md5').update(body).digest('hex')}"` };
+    serialised.set(responseData, entry);
+  }
+  res.setHeader('ETag', entry.etag);
 
-  const ifNoneMatch = req.headers['if-none-match'];
-  if (ifNoneMatch && ifNoneMatch === etag) {
+  if (req.headers['if-none-match'] === entry.etag) {
     return res.status(304).end();
   }
 
-  return res.json(responseData);
+  return res.type('application/json').send(entry.body);
+}
+
+/** Ids of rows where every search word appears in any column (separators optional, dd/mm/yyyy accepted). */
+async function findIdsMatchingAnything(table: string, search: string): Promise<bigint[]> {
+  if (!/^[a-z_]+$/.test(table)) throw new ApiError(400, 'Invalid table');
+  const params: string[] = [];
+  const bind = (value: string) => {
+    params.push(`%${value.replace(/[\\%_]/g, '\\$&')}%`);
+    return `$${params.length}`;
+  };
+  const conditions = search.split(/\s+/).filter(Boolean).slice(0, 8).map((term) => {
+    const date = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(term);
+    const value = date ? `${date[3]}-${date[2].padStart(2, '0')}-${date[1].padStart(2, '0')}` : term;
+    const ors = [`to_jsonb(t)::text ILIKE ${bind(value)}`];
+    const compact = term.toLowerCase().replace(/[\s_\-/.]+/g, '');
+    if (!date && compact) ors.push(`regexp_replace(lower(to_jsonb(t)::text), '[ _/.-]+', '', 'g') LIKE ${bind(compact)}`);
+    return `(${ors.join(' OR ')})`;
+  });
+  const rows: { id: bigint }[] = await prisma.$queryRawUnsafe(
+    `SELECT t.id FROM "${table}" t WHERE ${conditions.join(' AND ')}`,
+    ...params
+  );
+  return rows.map((r) => r.id);
+}
+
+// KPI counts are derived data: recompute after the save has committed, without blocking the response.
+function refreshKpisLater(stages: Set<string>) {
+  if (stages.size === 0) return;
+  setImmediate(async () => {
+    const service = new PcReportService();
+    try {
+      for (const stage of stages) await service.recalculateStageKpis(stage);
+      invalidateTableCache('pc_report');
+    } catch (err) {
+      console.warn('KPI refresh failed:', err);
+    }
+  });
 }
 
 // Convert snake_case table name to camelCase Prisma model key
@@ -239,6 +280,10 @@ export async function syncAllSequences(tx?: any) {
 
 function getPrismaModel(tableName: string, client?: any): any {
   const key = getModelKey(tableName);
+  // Users (passwords, roles, page ticks) are only reachable through /store/users, which has its own rules
+  if (!/^[a-z0-9_]+$/i.test(tableName) || key.toLowerCase() === 'user') {
+    throw new ApiError(403, 'Forbidden: this table is not available here');
+  }
   const target = client || prisma;
   const model = (target as any)[key];
   if (!model) {
@@ -381,7 +426,7 @@ function castValueForField(fieldType: string | undefined, key: string, val: any)
   return val;
 }
 
-function parseWhereFilters(tableName: string, filters: Record<string, any>): Record<string, any> {
+function parseWhereFilters(tableName: string, filters: Record<string, any>, trustNullFilters = false): Record<string, any> {
   const fieldsMap = getModelFields(tableName);
   const where: Record<string, any> = {};
   // Collects or__colName=value pairs so multiple such keys combine into a single
@@ -398,14 +443,14 @@ function parseWhereFilters(tableName: string, filters: Record<string, any>): Rec
       // Non-nullable columns in Prisma schema can never be null in PostgreSQL.
       // Passing { not: null } on a non-nullable column causes Prisma runtime error "Argument `not` must not be null".
       // Therefore, only add { not: null } if the field is explicitly known to be optional/nullable (isRequired === false).
-      if ((rawVal === 'true' || rawVal === true) && fieldDef && fieldDef.isRequired === false) {
+      if ((rawVal === 'true' || rawVal === true) && fieldDef && (trustNullFilters || fieldDef.isRequired === false)) {
         where[col] = { not: null };
       }
     } else if (key.startsWith('is_null__')) {
       // is_null__colName=true → WHERE colName IS NULL
       const col = key.slice(9);
       const fieldDef = fieldsMap[col];
-      if ((rawVal === 'true' || rawVal === true) && fieldDef && fieldDef.isRequired === false) {
+      if ((rawVal === 'true' || rawVal === true) && fieldDef && (trustNullFilters || fieldDef.isRequired === false)) {
         where[col] = null;
       }
     } else {
@@ -509,6 +554,29 @@ const TABLE_INCLUDES: Record<string, Record<string, any>> = {
   issue: { machine: { select: { name: true, assetCode: true, readingUnit: true } }, work_order: { select: { workOrderCode: true, title: true, status: true, repairParts: { select: { partName: true, quantity: true } } } } },
 };
 
+// Project-wise access: rows of another project are not listed, opened or changed. Rows with no project stay visible.
+function firmFilter(req: Request, table: string, fieldsMap: Record<string, unknown>): any {
+  const firms = limitedFirmIds(req as any);
+  if (!firms) return null;
+  if (table === 'firm') return { id: { in: firms } };
+  return fieldsMap['firm_id'] ? { OR: [{ firm_id: { in: firms } }, { firm_id: null }] } : null;
+}
+
+function assertRecordFirm(req: Request, table: string, record: any) {
+  const firms = limitedFirmIds(req as any);
+  const firmId = table === 'firm' ? record?.id : record?.firm_id;
+  if (!firms || firmId === null || firmId === undefined || firmId === '') return;
+  if (!firms.some((f) => String(f) === String(firmId))) throw new ApiError(403, 'Forbidden: this project is not assigned to you');
+}
+
+/** Before a change: both the stored row and the new project (if it changes) must be the caller's. */
+async function assertStoredFirm(req: Request, table: string, model: any, id: unknown, data?: any) {
+  if (!limitedFirmIds(req as any)) return;
+  if (table !== 'firm' && !getModelFields(table)['firm_id']) return;
+  assertRecordFirm(req, table, await model.findUnique({ where: { id } }));
+  if (data && table !== 'firm') assertRecordFirm(req, table, data);
+}
+
 export class GenericController {
   // GET /api/store/entity/:table
   getEntities = asyncHandler(async (req: Request, res: Response) => {
@@ -516,9 +584,10 @@ export class GenericController {
     const model = getPrismaModel(table);
     const fieldsMap = getModelFields(table);
 
-    const { limit, _limit, offset, page, _range, order, select, cursor, cursor_field, q, search, search_fields, ...filters } = req.query;
+    const { limit, _limit, offset, page, _range, order, select, cursor, cursor_field, q, search, search_fields, with_count, anyq, ...filters } = req.query;
 
-    const where = parseWhereFilters(table, filters);
+    // Prisma 7 metadata has no nullability, so null filters are dropped for older callers; paged callers opt in.
+    const where = parseWhereFilters(table, filters, with_count === 'true');
 
     // Database search across fields and relations
     const searchTerm = String(q || search || '').trim();
@@ -606,6 +675,44 @@ export class GenericController {
       }
     }
 
+    // Extra filters for paged lists:
+    //   exclude__col=v      col is empty or different from v
+    //   nstarts__col=v      col is empty or does not start with v
+    //   any__=a|b:x         a is filled, or b equals x
+    if (with_count === 'true') {
+      const extra: any[] = [];
+      for (const [key, value] of Object.entries(filters)) {
+        const text = String(value);
+        const [op, col] = key.split('__');
+        if (op === 'exclude' && fieldsMap[col]) {
+          extra.push({ OR: [{ [col]: null }, { [col]: { not: text } }] });
+        } else if (op === 'nstarts' && fieldsMap[col]) {
+          extra.push({ OR: [{ [col]: null }, { NOT: { [col]: { startsWith: text } } }] });
+        } else if (op === 'any') {
+          const options = text.split('|').flatMap((part): any[] => {
+            const [name, equals] = part.split(':');
+            const type = fieldsMap[name]?.type;
+            if (!type) return [];
+            if (equals !== undefined) return [{ [name]: castValueForField(type, name, equals) }];
+            return type === 'String'
+              ? [{ AND: [{ [name]: { not: null } }, { [name]: { not: '' } }] }]
+              : [{ [name]: { not: null } }];
+          });
+          if (options.length > 0) extra.push({ OR: options });
+        }
+      }
+      if (extra.length > 0) where.AND = [...(Array.isArray(where.AND) ? where.AND : []), ...extra];
+    }
+
+    const anySearch = typeof anyq === 'string' ? anyq.trim() : '';
+    if (anySearch) {
+      const ids = await findIdsMatchingAnything(table, anySearch);
+      where.AND = [...(Array.isArray(where.AND) ? where.AND : []), { id: { in: ids } }];
+    }
+    const projectWhere = firmFilter(req, table, fieldsMap);
+    if (projectWhere) where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), projectWhere];
+    const wantsCount = with_count === 'true';
+
     const queryOptions: any = { where };
 
     const MAX_LIMIT = 5000;
@@ -666,14 +773,12 @@ export class GenericController {
     }
 
     // --- LRU Cache Check ---
-    const cacheKey = `${table}:${JSON.stringify(queryOptions)}`;
+    const cacheKey = `${table}:${wantsCount ? 'count:' : ''}${JSON.stringify(queryOptions)}`;
     const cachedResponse = queryCache.get(cacheKey);
     if (cachedResponse) {
-      console.log(`⚡ [CACHE HIT] '${table}' (params: ${JSON.stringify(req.query)})`);
-      return sendCachedResponse(req, res, table, cachedResponse);
+      return sendCachedResponse(req, res, cachedResponse);
     }
 
-    console.log(`🔍 [CACHE MISS] '${table}' -> querying DB (params: ${JSON.stringify(req.query)})`);
     const fetchedRecords = await model.findMany(queryOptions);
 
     const actualTake = take || DEFAULT_LIMIT;
@@ -695,12 +800,13 @@ export class GenericController {
       data: records,
       hasMore,
       nextCursor,
+      ...(wantsCount ? { total: await model.count({ where }) } : {}),
     };
 
     const tableConfig = TABLE_TTL_CONFIG[table] || DEFAULT_TABLE_TTL;
     queryCache.set(cacheKey, responsePayload, { ttl: tableConfig.ttl });
 
-    return sendCachedResponse(req, res, table, responsePayload);
+    return sendCachedResponse(req, res, responsePayload);
   });
 
   // GET /api/store/entity/:table/:id
@@ -713,11 +819,10 @@ export class GenericController {
     const cacheKey = `${table}:id:${id}`;
     const cachedResponse = queryCache.get(cacheKey);
     if (cachedResponse) {
-      console.log(`⚡ [CACHE HIT] '${table}/${id}'`);
-      return sendCachedResponse(req, res, table, cachedResponse);
+      assertRecordFirm(req, table, (cachedResponse as any).data);
+      return sendCachedResponse(req, res, cachedResponse);
     }
 
-    console.log(`🔍 [CACHE MISS] '${table}/${id}' -> querying DB`);
     const numericId = isNaN(Number(id)) ? id : BigInt(id);
 
     const findOptions: any = {
@@ -733,6 +838,7 @@ export class GenericController {
     if (!record) {
       throw new ApiError(404, `Record with ID '${id}' not found in '${table}'`);
     }
+    assertRecordFirm(req, table, record);
 
     const responsePayload = {
       success: true,
@@ -742,7 +848,7 @@ export class GenericController {
     const tableConfig = TABLE_TTL_CONFIG[table] || DEFAULT_TABLE_TTL;
     queryCache.set(cacheKey, responsePayload, { ttl: tableConfig.ttl });
 
-    return sendCachedResponse(req, res, table, responsePayload);
+    return sendCachedResponse(req, res, responsePayload);
   });
 
   // POST /api/store/entity/:table
@@ -752,7 +858,7 @@ export class GenericController {
 
     const seqService = new SequenceService();
     const inventoryService = new InventoryStockService();
-    const pcReportService = new PcReportService();
+    const kpiStages = new Set<string>();
 
     const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const model = getPrismaModel(table, tx);
@@ -760,6 +866,7 @@ export class GenericController {
       const processCreateItem = async (item: any) => {
         const data = normalizeBody(table, { ...item });
         delete data.id;
+        assertRecordFirm(req, table, table === 'firm' ? null : data);
         if (data.active === undefined && (table === 'firm' || table === 'default_po_terms')) {
           data.active = true;
         }
@@ -814,7 +921,7 @@ export class GenericController {
           if (created?.product_name) {
             await inventoryService.syncInventoryItemAggregations(created.product_name, tx);
           }
-          await pcReportService.recalculateStageKpis('Should Need Offer Or Regular', tx);
+          kpiStages.add('Should Need Offer Or Regular');
         } else if (table === 'store_in') {
           const delays = DelayCalculatorService.calculateStoreInDelays(created, tx);
           const hasDelays = Object.values(delays).some((v) => v !== null);
@@ -831,7 +938,7 @@ export class GenericController {
           if (finalRecord?.indent_no) {
             await inventoryService.calculatePendingLiftQty(finalRecord.indent_no, tx);
           }
-          await pcReportService.recalculateStageKpis('Received In Store', tx);
+          kpiStages.add('Received In Store');
           // Phase 2: diesel no longer goes into a project tank (the Store inventory is the only stock)
         } else if (table === 'issue') {
           const delays = DelayCalculatorService.calculateIssueDelays(created, tx);
@@ -846,7 +953,7 @@ export class GenericController {
           if (finalRecord?.product_name) {
             await inventoryService.syncInventoryItemAggregations(finalRecord.product_name, tx);
           }
-          await pcReportService.recalculateStageKpis('Issue Data', tx);
+          kpiStages.add('Issue Data');
           // an issue that is created already Approved (not the normal flow) gets its machine diesel log straight away
           if (finalRecord?.issue_kind === 'ASSET_DIESEL') await StoreDieselService.reconcile(tx, finalRecord.id, currentUserContext(req as AuthenticatedRequest).userId);
           if (finalRecord?.issue_kind === 'MAINTENANCE') await StoreMaintenanceService.reconcile(tx, finalRecord.id);
@@ -860,7 +967,7 @@ export class GenericController {
               data: delays,
             });
           }
-          await pcReportService.recalculateStageKpis('Audit Data', tx);
+          kpiStages.add('Audit Data');
         } else if (table === 'holiday') {
           if (created?.holiday_date) {
             const hDate = new Date(created.holiday_date);
@@ -886,6 +993,7 @@ export class GenericController {
 
     // Invalidate cached query results for the mutated table and dependencies
     invalidateTableCache(table);
+    refreshKpisLater(kpiStages);
     if (['issue', 'store_in', 'indent', 'store_in_direct'].includes(table)) {
       invalidateTableCache('inventory');
     }
@@ -903,13 +1011,14 @@ export class GenericController {
     const body = req.body;
 
     const inventoryService = new InventoryStockService();
-    const pcReportService = new PcReportService();
+    const kpiStages = new Set<string>();
 
     const numericId = isNaN(Number(id)) ? id : BigInt(id);
     const data = normalizeBody(table, body);
 
     const updated = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const model = getPrismaModel(table, tx);
+      await assertStoredFirm(req, table, model, numericId, data);
 
       // store_item_ref_v1: keep item_id in step when the display name changes
       if (ItemRefService.hasItemRef(table)) {
@@ -1007,11 +1116,11 @@ export class GenericController {
         if (updatedRecord?.product_name) {
           await inventoryService.syncInventoryItemAggregations(updatedRecord.product_name, tx);
         }
-        await pcReportService.recalculateStageKpis('Should Need Offer Or Regular', tx);
-        await pcReportService.recalculateStageKpis('Reguler Or Need Offer Rate Update', tx);
-        await pcReportService.recalculateStageKpis('Approval And Rejection For Purchase', tx);
-        await pcReportService.recalculateStageKpis('PO WebApp', tx);
-        await pcReportService.recalculateStageKpis('Material Lifting', tx);
+        kpiStages.add('Should Need Offer Or Regular');
+        kpiStages.add('Reguler Or Need Offer Rate Update');
+        kpiStages.add('Approval And Rejection For Purchase');
+        kpiStages.add('PO WebApp');
+        kpiStages.add('Material Lifting');
       } else if (table === 'store_in') {
         if (updatedRecord?.product_name) {
           await inventoryService.syncInventoryItemAggregations(updatedRecord.product_name, tx);
@@ -1019,24 +1128,24 @@ export class GenericController {
         if (updatedRecord?.indent_no) {
           await inventoryService.calculatePendingLiftQty(updatedRecord.indent_no, tx);
         }
-        await pcReportService.recalculateStageKpis('Received In Store', tx);
-        await pcReportService.recalculateStageKpis('Quality Check In Received Item', tx);
-        await pcReportService.recalculateStageKpis('Send Debit Note', tx);
+        kpiStages.add('Received In Store');
+        kpiStages.add('Quality Check In Received Item');
+        kpiStages.add('Send Debit Note');
       } else if (table === 'issue') {
         if (updatedRecord?.product_name) {
           await inventoryService.syncInventoryItemAggregations(updatedRecord.product_name, tx);
         }
-        await pcReportService.recalculateStageKpis('Issue Data', tx);
+        kpiStages.add('Issue Data');
         if (updatedRecord?.issue_kind === 'ASSET_DIESEL') {
           await StoreDieselService.reconcile(tx, updatedRecord.id, currentUserContext(req as AuthenticatedRequest).userId);
         }
         if (updatedRecord?.issue_kind === 'MAINTENANCE') await StoreMaintenanceService.reconcile(tx, updatedRecord.id);
       } else if (table === 'tally_entry') {
-        await pcReportService.recalculateStageKpis('Audit Data', tx);
-        await pcReportService.recalculateStageKpis('Rectify the mistake', tx);
-        await pcReportService.recalculateStageKpis('Reaudit Data', tx);
-        await pcReportService.recalculateStageKpis('Take Entry By Tally', tx);
-        await pcReportService.recalculateStageKpis('Again Audit', tx);
+        kpiStages.add('Audit Data');
+        kpiStages.add('Rectify the mistake');
+        kpiStages.add('Reaudit Data');
+        kpiStages.add('Take Entry By Tally');
+        kpiStages.add('Again Audit');
       }
 
       return updatedRecord;
@@ -1045,6 +1154,7 @@ export class GenericController {
     // Invalidate cached query results for the mutated table and dependencies
     await syncGroupHeadCopies(table);
     invalidateTableCache(table);
+    refreshKpisLater(kpiStages);
 
     res.json({
       success: true,
@@ -1059,7 +1169,10 @@ export class GenericController {
 
     const normalizedData = normalizeBody(table, data);
     if (table === 'issue') IssueKindService.assertNoKindChange(normalizedData); // store_issue_kind_v1
-    const normalizedWhere = parseWhereFilters(table, where);
+    const normalizedWhere: any = parseWhereFilters(table, where);
+    const projectWhere = firmFilter(req, table, getModelFields(table));
+    if (projectWhere) normalizedWhere.AND = [...(Array.isArray(normalizedWhere.AND) ? normalizedWhere.AND : normalizedWhere.AND ? [normalizedWhere.AND] : []), projectWhere];
+    if (table !== 'firm') assertRecordFirm(req, table, normalizedData);
 
     // P0.4: a bulk update (issue approval, receiving, lifting, stage updates, item rename) used to skip the stock hooks, so the stored
     // inventory totals went stale. Re-sync the stock of every item the update touches, plus the pending lift of the indents involved.
@@ -1140,6 +1253,7 @@ export class GenericController {
 
     await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const model = getPrismaModel(table, tx);
+      await assertStoredFirm(req, table, model, numericId);
 
       // Save record BEFORE delete so we can use product_name in post-delete hooks
       let recordBeforeDelete: any = null;

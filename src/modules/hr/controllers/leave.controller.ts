@@ -4,6 +4,20 @@ import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
 import { HrAuditService } from '../services/hrAudit.service';
 
+type LeaveDay = { date: string; type: 'full' | 'half'; half?: 'first' | 'second'; decision?: 'approved' | 'rejected' };
+
+const isGranted = (status: string) => status === 'approved' || status === 'partial';
+
+const datesBetween = (from: Date, to: Date) => {
+  const dates: string[] = [];
+  for (const cur = new Date(from); cur <= to; cur.setUTCDate(cur.getUTCDate() + 1)) {
+    dates.push(cur.toISOString().slice(0, 10));
+  }
+  return dates;
+};
+
+const countDays = (days: LeaveDay[]) => days.reduce((sum, d) => sum + (d.type === 'half' ? 0.5 : 1), 0);
+
 export class LeaveController {
   private formatLeave(l: any) {
     return {
@@ -278,9 +292,38 @@ export class LeaveController {
     });
     if (!leave) throw new ApiError(404, 'Leave request not found');
 
+    // The day list is the source of truth: sent by the edit screen, else stored, else the whole range
+    const stored: LeaveDay[] = Array.isArray(leave.leave_days) ? (leave.leave_days as unknown as LeaveDay[]) : [];
+    const base: LeaveDay[] = leaveDays?.length
+      ? leaveDays
+      : stored.length
+        ? stored
+        : datesBetween(leave.from_date, leave.to_date).map((date) => ({ date, type: 'full' as const }));
+    const days: LeaveDay[] = base
+      .map((d) => ({
+        ...d,
+        // A whole-request approve/reject (no day list sent) applies to every day
+        decision:
+          status === 'rejected'
+            ? ('rejected' as const)
+            : leaveDays?.length
+              ? (d.decision ?? 'approved')
+              : status === 'pending'
+                ? d.decision
+                : ('approved' as const),
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const granted = isGranted(status) ? days.filter((d) => d.decision !== 'rejected') : [];
+    if (isGranted(status) && granted.length === 0) {
+      throw new ApiError(400, 'Approve at least one day, or reject the request');
+    }
+    const finalStatus = isGranted(status) ? (granted.length === days.length ? 'approved' : 'partial') : status;
+    const grantedDates = new Set(granted.map((d) => d.date));
+
     const result = await prisma.$transaction(async (tx) => {
       // 1. If approved and taskDecisions provided, apply delegation transfers
-      if (status === 'approved' && Array.isArray(taskDecisions)) {
+      if (isGranted(status) && Array.isArray(taskDecisions)) {
         for (const decision of taskDecisions) {
           if (decision.action === 'transfer') {
             const newDoerName = decision.newDoerName || leave.substitute;
@@ -316,57 +359,51 @@ export class LeaveController {
       const updatedLeave = await tx.hrLeave.update({
         where: { id },
         data: {
-          status,
+          status: finalStatus,
           remarks: remarks !== undefined ? remarks : leave.remarks,
-          leave_days: leaveDays !== undefined ? leaveDays : leave.leave_days,
-          approved_by: status === 'approved' ? approverName : leave.approved_by,
-          approved_date: status === 'approved' ? new Date() : leave.approved_date,
-          task_transfer_status: status === 'approved' ? (taskDecisions?.length ? 'RESOLVED' : 'NONE') : leave.task_transfer_status,
+          leave_days: days,
+          // Days can be added or removed while editing, so range and total follow the day list
+          from_date: new Date(`${days[0].date}T00:00:00Z`),
+          to_date: new Date(`${days[days.length - 1].date}T00:00:00Z`),
+          days: countDays(granted.length ? granted : days),
+          approved_by: status !== 'pending' ? approverName : leave.approved_by,
+          approved_date: status !== 'pending' ? new Date() : leave.approved_date,
+          task_transfer_status: isGranted(status) ? (taskDecisions?.length ? 'RESOLVED' : 'NONE') : leave.task_transfer_status,
         },
         include: { employee: { include: { department: true } } },
       });
 
-      // 3. If approved, stamp Attendance records for the leave days
-      if (status === 'approved') {
-        const start = new Date(leave.from_date);
-        const end = new Date(leave.to_date);
-        const cur = new Date(start);
+      // 3. Attendance must match the approved days exactly: undo days no longer approved…
+      const note = `Approved leave: ${leave.reason}`;
+      if (isGranted(leave.status)) {
+        const previous = [...datesBetween(leave.from_date, leave.to_date), ...stored.map((d) => d.date)];
+        const revoked = {
+          employee_id: leave.employee_id,
+          date: { in: previous.filter((d) => !grantedDates.has(d)) },
+          status: 'leave',
+          notes: note,
+        };
+        await tx.hrAttendance.deleteMany({ where: { ...revoked, check_in: null } });
+        await tx.hrAttendance.updateMany({ where: revoked, data: { status: 'present' } });
+      }
 
-        while (cur <= end) {
-          const dateStr = cur.toISOString().slice(0, 10);
-          await tx.hrAttendance.upsert({
-            where: {
-              employee_id_date: {
-                employee_id: leave.employee_id,
-                date: dateStr,
-              },
-            },
-            create: {
-              employee_id: leave.employee_id,
-              date: dateStr,
-              status: 'leave',
-              working_hours: 0,
-              overtime: 0,
-              notes: `Approved leave: ${leave.reason}`,
-            },
-            update: {
-              status: 'leave',
-              working_hours: 0,
-              overtime: 0,
-              notes: `Approved leave: ${leave.reason}`,
-            },
-          });
-          cur.setDate(cur.getDate() + 1);
-        }
+      // …and stamp the approved ones
+      for (const date of grantedDates) {
+        const mark = { status: 'leave', working_hours: 0, overtime: 0, notes: note };
+        await tx.hrAttendance.upsert({
+          where: { employee_id_date: { employee_id: leave.employee_id, date } },
+          create: { employee_id: leave.employee_id, date, ...mark },
+          update: mark,
+        });
       }
 
       await HrAuditService.log(
         {
           entityType: 'leave',
           entityId: id.toString(),
-          eventType: `LEAVE_${status.toUpperCase()}`,
+          eventType: `LEAVE_${finalStatus.toUpperCase()}`,
           performedBy: approverName,
-          notes: `Leave status updated to ${status}. Remarks: ${remarks || 'None'}`,
+          notes: `Leave status updated to ${finalStatus} (${granted.length}/${days.length} days). Remarks: ${remarks || 'None'}`,
         },
         tx
       );
@@ -376,7 +413,7 @@ export class LeaveController {
 
     res.json({
       success: true,
-      message: `Leave request ${status} successfully`,
+      message: `Leave request ${finalStatus} successfully`,
       data: this.formatLeave(result),
     });
   });

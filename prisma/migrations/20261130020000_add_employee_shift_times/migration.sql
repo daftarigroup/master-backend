@@ -1,0 +1,2 @@
+ALTER TABLE "employee" ADD COLUMN IF NOT EXISTS "shift_start" TEXT;
+ALTER TABLE "employee" ADD COLUMN IF NOT EXISTS "shift_end" TEXT;

@@ -547,6 +547,7 @@ export class CandidateController {
         emp = await tx.employee.create({
           data: {
             candidate_id: id,
+            dob: candidate.dob ? candidate.dob.toISOString().slice(0, 10) : null,
             emp_code: empCode,
             name: candidate.candidate_name,
             phone: candidate.phone_no,

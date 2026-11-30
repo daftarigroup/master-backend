@@ -94,6 +94,8 @@ const uploadController = new UploadController();
 
 const ANY_ROLE = ['SUPER_ADMIN', 'ADMIN', 'USER'] as const;
 const ADMIN_ROLES = ['SUPER_ADMIN', 'ADMIN'] as const;
+// Head Office may edit and assign employees, but not terminate, remove or delete.
+const EMPLOYEE_EDIT_ROLES = [...ADMIN_ROLES, 'HO'] as const;
 
 // ==================== DASHBOARD ENDPOINTS ====================
 router.get(['/dashboard/stats', '/stats'], requireRole(...ANY_ROLE), scopeToFirmAccess, dashboardController.stats);
@@ -272,7 +274,7 @@ router.get(['/employees', '/employee', '/attendance/employees'], requireRole(...
 router.post(['/employees', '/employee'], requireRole(...ADMIN_ROLES), scopeToFirmAccess, employeeController.create);
 router.patch(['/employees/:id/leaving', '/employee/:id/leaving'], requireRole(...ADMIN_ROLES), scopeToFirmAccess, employeeController.recordSeparation);
 router.get(['/employees/:id', '/employee/:id'], requireRole(...ANY_ROLE), scopeToFirmAccess, employeeController.getById);
-router.patch(['/employees/:id', '/employee/:id'], requireRole(...ADMIN_ROLES), scopeToFirmAccess, employeeController.update);
+router.patch(['/employees/:id', '/employee/:id'], requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, employeeController.update);
 router.delete(['/employees/:id', '/employee/:id'], requireRole(...ADMIN_ROLES), scopeToFirmAccess, employeeController.delete);
 
 // ==================== ASSIGNMENT READ ENDPOINTS ====================
@@ -288,20 +290,20 @@ router.get('/project-assignment/:id', requireRole(...ANY_ROLE), scopeToFirmAcces
 router.get('/assignments/:id/events', requireRole(...ANY_ROLE), scopeToFirmAccess, deploymentController.getAssignmentEvents);
 
 // ==================== ASSIGNMENT MUTATION ENDPOINTS ====================
-router.post('/assignments', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(createAssignmentSchema), deploymentController.assign);
-router.post('/project-assignment', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(createAssignmentSchema), deploymentController.assign);
-router.post('/assignments/:id/shift', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(shiftAssignmentSchema), deploymentController.shift);
-router.patch('/assignments/:id/shift', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(shiftAssignmentSchema), deploymentController.shift);
-router.post('/project-assignment/:id/shift', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(shiftAssignmentSchema), deploymentController.shift);
-router.patch('/project-assignment/:id/shift', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(shiftAssignmentSchema), deploymentController.shift);
-router.post('/assignments/:id/leave', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(leaveAssignmentSchema), deploymentController.leave);
-router.patch('/assignments/:id/leave', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(leaveAssignmentSchema), deploymentController.leave);
-router.post('/project-assignment/:id/leave', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(leaveAssignmentSchema), deploymentController.leave);
-router.patch('/project-assignment/:id/leave', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(leaveAssignmentSchema), deploymentController.leave);
-router.post('/assignments/:id/resume', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(resumeAssignmentSchema), deploymentController.resume);
-router.patch('/assignments/:id/resume', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(resumeAssignmentSchema), deploymentController.resume);
-router.post('/project-assignment/:id/resume', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(resumeAssignmentSchema), deploymentController.resume);
-router.patch('/project-assignment/:id/resume', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(resumeAssignmentSchema), deploymentController.resume);
+router.post('/assignments', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(createAssignmentSchema), deploymentController.assign);
+router.post('/project-assignment', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(createAssignmentSchema), deploymentController.assign);
+router.post('/assignments/:id/shift', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(shiftAssignmentSchema), deploymentController.shift);
+router.patch('/assignments/:id/shift', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(shiftAssignmentSchema), deploymentController.shift);
+router.post('/project-assignment/:id/shift', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(shiftAssignmentSchema), deploymentController.shift);
+router.patch('/project-assignment/:id/shift', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(shiftAssignmentSchema), deploymentController.shift);
+router.post('/assignments/:id/leave', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(leaveAssignmentSchema), deploymentController.leave);
+router.patch('/assignments/:id/leave', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(leaveAssignmentSchema), deploymentController.leave);
+router.post('/project-assignment/:id/leave', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(leaveAssignmentSchema), deploymentController.leave);
+router.patch('/project-assignment/:id/leave', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(leaveAssignmentSchema), deploymentController.leave);
+router.post('/assignments/:id/resume', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(resumeAssignmentSchema), deploymentController.resume);
+router.patch('/assignments/:id/resume', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(resumeAssignmentSchema), deploymentController.resume);
+router.post('/project-assignment/:id/resume', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(resumeAssignmentSchema), deploymentController.resume);
+router.patch('/project-assignment/:id/resume', requireRole(...EMPLOYEE_EDIT_ROLES), scopeToFirmAccess, validate(resumeAssignmentSchema), deploymentController.resume);
 router.post('/assignments/:id/remove', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(removeAssignmentSchema), deploymentController.remove);
 router.patch('/assignments/:id/remove', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(removeAssignmentSchema), deploymentController.remove);
 router.post('/project-assignment/:id/remove', requireRole(...ADMIN_ROLES), scopeToFirmAccess, validate(removeAssignmentSchema), deploymentController.remove);

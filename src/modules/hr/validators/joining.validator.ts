@@ -65,6 +65,10 @@ export const bulkImportSchema = z.object({
         bankAccount: z.string().optional().nullable(),
         ifscCode: z.string().optional().nullable(),
         monthlySalary: z.number().optional().nullable(),
+        timingType: z.enum(['Site', 'Office']).optional().nullable(),
+        dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+        shiftStart: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().nullable(),
+        shiftEnd: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().nullable(),
         confirmAccountLinkOverwrite: z.boolean().optional(),
       })
     ),

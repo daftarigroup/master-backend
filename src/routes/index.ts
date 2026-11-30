@@ -12,6 +12,8 @@ import repairRoutes from '../modules/repair/routes/repair.routes';
 import fleetRoutes from '../modules/fleet/routes/fleet.routes';
 import pmsRoutes from '../modules/pms/routes/pms.routes';
 import { authenticateJWT, requireLogin } from '../middleware/auth.middleware';
+import { pageGuard } from '../middleware/pageAccess';
+import queryRoutes from '../modules/query/query.routes';
 import { getAwsConfigStatus } from '../config';
 import { prisma } from '../database/prisma';
 import { UserController } from '../modules/store/controllers/user.controller';
@@ -52,7 +54,6 @@ router.get(['/public/attendance/employees', '/hr/public/attendance/employees', '
         employee_id: true,
         emp_code: true,
         name: true,
-        email: true,
         designation: true,
         department: {
           select: {
@@ -70,7 +71,6 @@ router.get(['/public/attendance/employees', '/hr/public/attendance/employees', '
         employeeId: e.employee_id,
         empCode: e.emp_code,
         name: e.name,
-        email: e.email,
         designation: e.designation,
         department: e.department ? { id: Number(e.department.id), name: e.department.name } : null,
       })),
@@ -81,21 +81,25 @@ router.get(['/public/attendance/employees', '/hr/public/attendance/employees', '
 });
 router.post(['/public/attendance/upload/presign', '/hr/public/attendance/upload/presign', '/hrfms/public/attendance/upload/presign'], uploadController.presignUpload);
 router.post(['/public/attendance/punch', '/hr/public/attendance/punch', '/hrfms/public/attendance/punch'], attendanceController.submitPunch);
-router.get(['/public/attendance/punches', '/hr/public/attendance/punches', '/hrfms/public/attendance/punches'], attendanceController.listPunches);
+// Punch records are private: without a login the kiosk can punch, but cannot read anyone's attendance.
+router.get(['/public/attendance/punches', '/hr/public/attendance/punches', '/hrfms/public/attendance/punches'], (_req, res) => {
+  res.json({ success: true, data: [] });
+});
 
-router.use('/store', storeRoutes);
-router.use('/email', emailRoutes);
-router.use('/checklist', authenticateJWT, checklistRoutes);
-router.use('/petty-cash', authenticateJWT, pettyCashRoutes);
-router.use('/document', authenticateJWT, documentRoutes);
-router.use('/doc-submanager', authenticateJWT, documentRoutes);
-router.use('/hr', authenticateJWT, hrRoutes);
-router.use('/hrfms', authenticateJWT, hrRoutes);
-router.use('/assets', authenticateJWT, requireLogin, assetRoutes);
-router.use('/maintenance', authenticateJWT, requireLogin, maintenanceRoutes);
-router.use('/repair-system', authenticateJWT, requireLogin, repairRoutes);
-router.use('/fleet', authenticateJWT, fleetRoutes);
-router.use('/pms', authenticateJWT, requireLogin, pmsRoutes);
+router.use('/store', pageGuard('store'), storeRoutes);
+router.use('/email', authenticateJWT, requireLogin, emailRoutes);
+router.use('/checklist', authenticateJWT, pageGuard('checklist'), checklistRoutes);
+router.use('/petty-cash', authenticateJWT, pageGuard('petty-cash'), pettyCashRoutes);
+router.use('/document', authenticateJWT, pageGuard('document'), documentRoutes);
+router.use('/doc-submanager', authenticateJWT, pageGuard('document'), documentRoutes);
+router.use('/hr', authenticateJWT, pageGuard('hr'), hrRoutes);
+router.use('/hrfms', authenticateJWT, pageGuard('hr'), hrRoutes);
+router.use('/assets', authenticateJWT, requireLogin, pageGuard('assets'), assetRoutes);
+router.use('/maintenance', authenticateJWT, requireLogin, pageGuard('maintenance'), maintenanceRoutes);
+router.use('/repair-system', authenticateJWT, requireLogin, pageGuard('repair-system'), repairRoutes);
+router.use('/fleet', authenticateJWT, pageGuard('fleet'), fleetRoutes);
+router.use('/pms', authenticateJWT, requireLogin, pageGuard('pms'), pmsRoutes);
+router.use('/queries', authenticateJWT, requireLogin, queryRoutes);
 // /assets, /maintenance, /repair-system and /user/list are for logged-in users only: before this, a request with no token reached
 // them with no user (approve / transfer / mark-done accepted anonymous calls). The public QR route above stays open.
 
@@ -235,7 +239,9 @@ router.use('/checklist-delegation', authenticateJWT, (_req, res) => {
 });
 
 // Compatibility aliases for petty cash flat endpoints
-router.use('/', authenticateJWT, pettyCashRoutes);
+const PETTY_CASH_PATHS = /^\/(dashboard|credits|expenses|ledger|settings|project-master)(\/|$)/;
+const pettyCashAliasGuard = pageGuard('petty-cash');
+router.use('/', authenticateJWT, (req, res, next) => (PETTY_CASH_PATHS.test(req.path) ? pettyCashAliasGuard(req, res, next) : next()), pettyCashRoutes);
 
 export default router;
 

@@ -2,8 +2,27 @@ import { Response } from 'express';
 import { prisma } from '../../../database/prisma';
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
+import { limitedFirmIds, type PageGuardedRequest } from '../../../middleware/pageAccess';
 import { ensureEmployeeLogin } from '../services/employeeLogin.service';
 import { FirmScopedRequest, assertFirmAllowed } from '../../checklist/middleware/scopeToFirmAccess.middleware';
+
+const parseTimingType = (value: unknown): string | null => {
+  if (value === undefined || value === null || value === '') return null;
+  if (value === 'Site' || value === 'Office') return value;
+  throw new ApiError(400, "Employee timing must be 'Site' or 'Office'");
+};
+
+const parseShiftTime = (value: unknown): string | null => {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return value;
+  throw new ApiError(400, 'Employee timing must be in HH:MM format');
+};
+
+const parseDob = (value: unknown): string | null => {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value))) return value;
+  throw new ApiError(400, 'Date of birth must be in YYYY-MM-DD format');
+};
 
 export class EmployeeController {
   /**
@@ -20,6 +39,10 @@ export class EmployeeController {
       homeFirmId: e.home_firm_id ? Number(e.home_firm_id) : null,
       homeFirmName: e.home_firm?.firm_name || null,
       userId: e.user_id?.toString() || null,
+      timingType: e.timing_type || null,
+      dob: e.dob || null,
+      shiftStart: e.shift_start || null,
+      shiftEnd: e.shift_end || null,
       joiningDate: e.joining_date?.toISOString() || null,
       lastWorkingDay: e.last_working_day?.toISOString() || null,
       terminationDate: e.termination_date?.toISOString() || null,
@@ -37,6 +60,14 @@ export class EmployeeController {
           }
         : null,
     };
+  }
+
+  /** Pay, identity and bank details are for HR ticks (and the employee themself); everyone else gets the directory fields. */
+  private visibleTo(req: FirmScopedRequest, e: any) {
+    const full = this.formatEmployee(e);
+    const hr = req.user?.role === 'SUPER_ADMIN' || Object.keys(((req as PageGuardedRequest).pageAccess as object) || {}).some((k) => k.startsWith('hr_'));
+    if (hr || String(e.user_id) === String(req.user?.id)) return full;
+    return Object.fromEntries(Object.entries(full).filter(([key]) => !/salary|aadha?ar|(^|_)pan($|_|[A-Z])|bank|account|ifsc|(^|_)uan|(^|_)(pf|esic?)(_|$|[A-Z])|dob/i.test(key)));
   }
 
   /**
@@ -121,6 +152,19 @@ export class EmployeeController {
       ];
     }
 
+    // Only the caller's projects (and employees not tied to any project, and themself)
+    const firms = limitedFirmIds(req);
+    if (firms) {
+      where.AND = [{
+        OR: [
+          { home_firm_id: { in: firms } },
+          { home_firm_id: null },
+          { project_assignments: { some: { firm_id: { in: firms }, status: { in: ['active', 'on_leave'] } } } },
+          { user_id: BigInt(req.user!.id) },
+        ],
+      }];
+    }
+
     const employees = await prisma.employee.findMany({
       where,
       orderBy: { created_at: 'desc' },
@@ -136,7 +180,7 @@ export class EmployeeController {
 
     res.json({
       success: true,
-      data: employees.map((e) => this.formatEmployee(e)),
+      data: employees.map((e) => this.visibleTo(req, e)),
     });
   });
 
@@ -173,7 +217,7 @@ export class EmployeeController {
 
     res.json({
       success: true,
-      data: this.formatEmployee(employee),
+      data: this.visibleTo(req, employee),
     });
   });
 
@@ -207,6 +251,10 @@ export class EmployeeController {
         home_firm_id: homeFirmId,
         joining_date: joiningDate,
         status: body.status || 'active',
+        timing_type: parseTimingType(body.timingType),
+        dob: parseDob(body.dob),
+        shift_start: parseShiftTime(body.shiftStart),
+        shift_end: parseShiftTime(body.shiftEnd),
         work_location: body.workLocation || body.work_location || null,
         manager_name: body.managerName || body.manager_name || null,
         blood_group: body.bloodGroup || body.blood_group || null,
@@ -266,6 +314,11 @@ export class EmployeeController {
       throw new ApiError(404, 'Employee not found');
     }
 
+    const separationKeys = ['status', 'lastWorkingDay', 'last_working_day', 'leavingReason', 'leaving_reason', 'separationType', 'separation_type'];
+    if (req.user?.role === 'HO' && separationKeys.some((k) => body[k] !== undefined)) {
+      throw new ApiError(403, 'Head Office cannot change employment status');
+    }
+
     const updateData: any = {};
     if (body.name !== undefined) updateData.name = body.name;
     if (body.designation !== undefined) updateData.designation = body.designation;
@@ -278,6 +331,14 @@ export class EmployeeController {
     if (body.lastWorkingDay || body.last_working_day) updateData.last_working_day = new Date(body.lastWorkingDay || body.last_working_day);
     if (body.leavingReason || body.leaving_reason) updateData.leaving_reason = body.leavingReason || body.leaving_reason;
     if (body.separationType || body.separation_type) updateData.separation_type = body.separationType || body.separation_type;
+    if (body.joiningDate || body.joining_date) updateData.joining_date = new Date(body.joiningDate || body.joining_date);
+    if (body.managerName !== undefined) updateData.manager_name = body.managerName;
+    if (body.bloodGroup !== undefined) updateData.blood_group = body.bloodGroup;
+
+    if (body.timingType !== undefined) updateData.timing_type = parseTimingType(body.timingType);
+    if (body.dob !== undefined) updateData.dob = parseDob(body.dob);
+    if (body.shiftStart !== undefined) updateData.shift_start = parseShiftTime(body.shiftStart);
+    if (body.shiftEnd !== undefined) updateData.shift_end = parseShiftTime(body.shiftEnd);
 
     const updated = await prisma.employee.update({
       where: { id: existing.id },

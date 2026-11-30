@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { prisma } from '../../../database/prisma';
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
+import { attendanceOwnerOnly } from '../../../middleware/pageAccess';
 import { HrAuditService } from '../services/hrAudit.service';
 
 const PUNCH_TYPES = ['in', 'out', 'half_day', 'full_day'] as const;
@@ -21,13 +22,59 @@ export class AttendanceController {
     return null;
   }
 
-  private calculateHours(checkIn?: string | null, checkOut?: string | null) {
+  /** A night shift ends on the next day, e.g. 22:00 – 06:00. */
+  private isNightShift(emp: { shift_start?: string | null; shift_end?: string | null } | null) {
+    return !!(emp?.shift_start && emp.shift_end && emp.shift_end < emp.shift_start);
+  }
+
+  /** `overnight` lets a check-out earlier than the check-in count as the following day. */
+  private calculateHours(checkIn?: string | null, checkOut?: string | null, overnight = false) {
     const inH = this.parseTimeToHours(checkIn);
-    const outH = this.parseTimeToHours(checkOut);
+    let outH = this.parseTimeToHours(checkOut);
+    if (overnight && inH !== null && outH !== null && outH < inH) outH += 24;
     if (inH !== null && outH !== null && outH >= inH) {
       return Number((outH - inH).toFixed(2));
     }
     return 0;
+  }
+
+  /** A full day is the employee's own start-to-end span; employees without timings use the fallback. */
+  private fullDayHoursFor(emp: { shift_start?: string | null; shift_end?: string | null } | null, fallback: number) {
+    return this.calculateHours(emp?.shift_start, emp?.shift_end, this.isNightShift(emp)) || fallback;
+  }
+
+  /** Limits a query to the caller's own attendance unless they may see everyone's. */
+  private async ownerWhere(req: Request): Promise<{ employee_id?: string }> {
+    const owner = await attendanceOwnerOnly(req);
+    return owner ? { employee_id: owner } : {};
+  }
+
+  private findShiftTimes(employeeId: string) {
+    return prisma.employee.findFirst({
+      where: { employee_id: employeeId },
+      select: { shift_start: true, shift_end: true },
+    });
+  }
+
+  /** The date a night-shift check-out belongs to: the still-open check-in from today or the day before. */
+  private async openShiftDate(employeeId: string, date: string, db: Pick<typeof prisma, 'hrAttendance'> = prisma) {
+    const previous = new Date(`${date}T00:00:00Z`);
+    previous.setUTCDate(previous.getUTCDate() - 1);
+    const open = await db.hrAttendance.findFirst({
+      where: {
+        employee_id: employeeId,
+        date: { in: [previous.toISOString().slice(0, 10), date] },
+        check_in: { not: null },
+        check_out: null,
+      },
+      orderBy: { date: 'desc' },
+    });
+    return open?.date ?? date;
+  }
+
+  private async lateGraceMinutes() {
+    const config = await prisma.hrAttendanceConfig.findFirst();
+    return config?.late_grace_minutes ?? 15;
   }
 
   private async resolveEmployeeId(req: Request): Promise<string | null> {
@@ -60,8 +107,11 @@ export class AttendanceController {
     return null;
   }
 
-  private formatAttendance(a: any) {
+  private formatAttendance(a: any, graceMinutes = 15) {
     return {
+      shift: a.employee?.shift_start
+        ? { name: 'Employee Timing', startTime: a.employee.shift_start, endTime: a.employee.shift_end || '', graceMinutes }
+        : null,
       id: Number(a.id),
       employeeId: a.employee_id,
       employeeName: a.employee?.name || null,
@@ -118,7 +168,7 @@ export class AttendanceController {
   getDaily = asyncHandler(async (req: Request, res: Response) => {
     const date = (req.query.date as string) || new Date().toISOString().slice(0, 10);
     const records = await prisma.hrAttendance.findMany({
-      where: { date },
+      where: { date, ...(await this.ownerWhere(req)) },
       include: {
         employee: {
           include: { department: true },
@@ -126,9 +176,10 @@ export class AttendanceController {
       },
     });
 
+    const grace = await this.lateGraceMinutes();
     res.json({
       success: true,
-      data: records.map((r: any) => this.formatAttendance(r)),
+      data: records.map((r: any) => this.formatAttendance(r, grace)),
     });
   });
 
@@ -137,7 +188,7 @@ export class AttendanceController {
    */
   getToday = asyncHandler(async (req: Request, res: Response) => {
     const today = new Date().toISOString().slice(0, 10);
-    const employeeId = (req as any).employee?.employeeId;
+    const employeeId = (await attendanceOwnerOnly(req)) ?? (req as any).employee?.employeeId;
 
     const where: any = { date: today };
     if (employeeId) where.employee_id = employeeId;
@@ -159,7 +210,7 @@ export class AttendanceController {
    * GET /attendance/monthly?employeeId=...&year=...&month=...
    */
   getMonthly = asyncHandler(async (req: Request, res: Response) => {
-    const employeeId = req.query.employeeId as string;
+    const employeeId = (await attendanceOwnerOnly(req)) ?? (req.query.employeeId as string);
     const year = Number(req.query.year) || new Date().getFullYear();
     const month = Number(req.query.month) || (new Date().getMonth() + 1);
 
@@ -177,9 +228,10 @@ export class AttendanceController {
       },
     });
 
+    const grace = await this.lateGraceMinutes();
     res.json({
       success: true,
-      data: records.map((r: any) => this.formatAttendance(r)),
+      data: records.map((r: any) => this.formatAttendance(r, grace)),
     });
   });
 
@@ -208,8 +260,9 @@ export class AttendanceController {
     const month = Number(req.query.month) || (new Date().getMonth() + 1);
     const prefix = `${year}-${String(month).padStart(2, '0')}`;
 
+    const owner = await attendanceOwnerOnly(req);
     const [employees, records, holidays] = await Promise.all([
-      prisma.employee.findMany({ where: { status: 'active' }, include: { department: true } }),
+      prisma.employee.findMany({ where: { status: 'active', ...(owner ? { employee_id: owner } : {}) }, include: { department: true } }),
       prisma.hrAttendance.findMany({ where: { date: { startsWith: prefix } } }),
       prisma.holiday.findMany({
         where: {
@@ -218,6 +271,7 @@ export class AttendanceController {
       }),
     ]);
 
+    const grace = await this.lateGraceMinutes();
     const holidaySet = new Set(holidays.map((h: any) => new Date(h.holiday_date).toISOString().slice(0, 10)));
 
     const now = new Date();
@@ -275,7 +329,14 @@ export class AttendanceController {
           absent++;
         }
 
-        if (record?.check_in && this.toMinutes(record.check_in) > AttendanceController.SHIFT_START_MINS) {
+        // Own start time plus grace; employees without one keep the 09:00 rule
+        const lateAfter = emp.shift_start
+          ? this.toMinutes(emp.shift_start) + grace
+          : AttendanceController.SHIFT_START_MINS;
+        // For night shifts compare around the clock, so a 00:30 arrival for 22:00 counts as late
+        const lateBy = record?.check_in ? this.toMinutes(record.check_in) - lateAfter : 0;
+        const wrappedLateBy = this.isNightShift(emp) ? ((lateBy + 2160) % 1440) - 720 : lateBy;
+        if (record?.check_in && wrappedLateBy > 0) {
           lateDays++;
         }
       }
@@ -318,10 +379,11 @@ export class AttendanceController {
     const { employeeId, date, shiftId, checkIn, checkOut, status, notes } = req.body;
 
     const config = await prisma.hrAttendanceConfig.findFirst();
-    const fullDayH = Number(config?.full_day_hours || 9);
+    const timing = await this.findShiftTimes(String(employeeId));
+    const fullDayH = this.fullDayHoursFor(timing, Number(config?.full_day_hours || 9));
     const halfDayH = Number(config?.half_day_min_hours || 4);
 
-    const calculatedHours = this.calculateHours(checkIn, checkOut);
+    const calculatedHours = this.calculateHours(checkIn, checkOut, this.isNightShift(timing));
     let finalStatus = status || 'present';
     let overtime = 0;
 
@@ -386,7 +448,9 @@ export class AttendanceController {
 
     const checkIn = body.checkIn !== undefined ? body.checkIn : existing.check_in;
     const checkOut = body.checkOut !== undefined ? body.checkOut : existing.check_out;
-    const hours = this.calculateHours(checkIn, checkOut);
+    const timing = await this.findShiftTimes(existing.employee_id);
+    const hours = this.calculateHours(checkIn, checkOut, this.isNightShift(timing));
+    const fullDayH = this.fullDayHoursFor(timing, 9);
 
     const updated = await prisma.hrAttendance.update({
       where: { id },
@@ -396,7 +460,7 @@ export class AttendanceController {
         check_out: checkOut,
         status: body.status !== undefined ? body.status : existing.status,
         working_hours: hours > 0 ? hours : existing.working_hours,
-        overtime: hours > 9 ? Number((hours - 9).toFixed(2)) : existing.overtime,
+        overtime: hours > fullDayH ? Number((hours - fullDayH).toFixed(2)) : existing.overtime,
         notes: body.notes !== undefined ? body.notes : existing.notes,
       },
       include: {
@@ -458,16 +522,19 @@ export class AttendanceController {
     if (!employeeId) throw new ApiError(400, 'Employee ID is required');
 
     const now = new Date();
-    const date = now.toISOString().slice(0, 10);
+    const timing = await this.findShiftTimes(employeeId);
+    const today = now.toISOString().slice(0, 10);
+    const date = this.isNightShift(timing) ? await this.openShiftDate(employeeId, today) : today;
     const checkOut = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
     const existing = await prisma.hrAttendance.findUnique({
       where: { employee_id_date: { employee_id: employeeId, date } },
     });
 
-    const checkIn = existing?.check_in || '09:00';
-    const hours = this.calculateHours(checkIn, checkOut);
-    const overtime = hours > 9 ? Number((hours - 9).toFixed(2)) : 0;
+    const checkIn = existing?.check_in || timing?.shift_start || '09:00';
+    const hours = this.calculateHours(checkIn, checkOut, this.isNightShift(timing));
+    const fullDayH = this.fullDayHoursFor(timing, 9);
+    const overtime = hours > fullDayH ? Number((hours - fullDayH).toFixed(2)) : 0;
 
     const record = await prisma.hrAttendance.upsert({
       where: { employee_id_date: { employee_id: employeeId, date } },
@@ -478,13 +545,13 @@ export class AttendanceController {
         check_out: checkOut,
         working_hours: hours,
         overtime,
-        status: hours >= 4 ? (hours >= 9 ? 'present' : 'half-day') : 'absent',
+        status: hours >= fullDayH ? 'present' : hours >= 4 ? 'half-day' : 'absent',
       },
       update: {
         check_out: checkOut,
         working_hours: hours,
         overtime,
-        status: hours >= 4 ? (hours >= 9 ? 'present' : 'half-day') : 'absent',
+        status: hours >= fullDayH ? 'present' : hours >= 4 ? 'half-day' : 'absent',
       },
       include: { employee: { include: { department: true } } },
     });
@@ -550,12 +617,17 @@ export class AttendanceController {
         },
       });
 
+      const attendanceDate =
+        punchType === 'out' && this.isNightShift(employee)
+          ? await this.openShiftDate(employee.employee_id, submissionDate, tx)
+          : submissionDate;
+
       const existing = await tx.hrAttendance.findUnique({
-        where: { employee_id_date: { employee_id: employee.employee_id, date: submissionDate } },
+        where: { employee_id_date: { employee_id: employee.employee_id, date: attendanceDate } },
       });
 
       const config = await tx.hrAttendanceConfig.findFirst();
-      const fullDayH = Number(config?.full_day_hours || 9);
+      const fullDayH = this.fullDayHoursFor(employee, Number(config?.full_day_hours || 9));
       const halfDayH = Number(config?.half_day_min_hours || 4);
 
       let attendanceData: {
@@ -570,7 +642,7 @@ export class AttendanceController {
         attendanceData = { check_in: submissionTime };
       } else if (punchType === 'out') {
         const checkIn = existing?.check_in || submissionTime;
-        const hours = this.calculateHours(checkIn, submissionTime);
+        const hours = this.calculateHours(checkIn, submissionTime, this.isNightShift(employee));
         attendanceData = {
           check_out: submissionTime,
           working_hours: hours,
@@ -587,10 +659,10 @@ export class AttendanceController {
       const kioskNote = `Marked '${punchType}' via attendance kiosk by ${submittedBy}`;
 
       const attendance = await tx.hrAttendance.upsert({
-        where: { employee_id_date: { employee_id: employee.employee_id, date: submissionDate } },
+        where: { employee_id_date: { employee_id: employee.employee_id, date: attendanceDate } },
         create: {
           employee_id: employee.employee_id,
-          date: submissionDate,
+          date: attendanceDate,
           check_in: attendanceData.check_in || null,
           check_out: attendanceData.check_out || null,
           status: attendanceData.status || 'present',
@@ -660,6 +732,7 @@ export class AttendanceController {
       if (to) where.date.lte = String(to);
     }
 
+    Object.assign(where, await this.ownerWhere(req));
     const punches = await prisma.hrAttendancePunch.findMany({
       where,
       orderBy: { created_at: 'desc' },
@@ -821,7 +894,7 @@ export class AttendanceController {
    * GET /attendance/claims/my
    */
   getMyClaims = asyncHandler(async (req: Request, res: Response) => {
-    const employeeId = await this.resolveEmployeeId(req);
+    const employeeId = (await attendanceOwnerOnly(req)) ?? (await this.resolveEmployeeId(req));
     if (!employeeId) {
       return res.json({
         success: true,
@@ -865,6 +938,7 @@ export class AttendanceController {
     if (status && status !== 'all') where.status = status;
     if (claimType && claimType !== 'all') where.claim_type = claimType;
 
+    Object.assign(where, await this.ownerWhere(req));
     const claims = await prisma.hrAttendanceClaim.findMany({
       where,
       orderBy: { created_at: 'desc' },
@@ -916,8 +990,10 @@ export class AttendanceController {
       });
 
       // 2. Reflect regularization in Attendance table
-      const hours = this.calculateHours(claim.check_in, claim.check_out);
-      const otHours = claim.overtime_hours ? Number(claim.overtime_hours) : (hours > 9 ? Number((hours - 9).toFixed(2)) : 0);
+      const timing = await this.findShiftTimes(claim.employee_id);
+      const hours = this.calculateHours(claim.check_in, claim.check_out, this.isNightShift(timing));
+      const fullDayH = this.fullDayHoursFor(timing, 9);
+      const otHours = claim.overtime_hours ? Number(claim.overtime_hours) : (hours > fullDayH ? Number((hours - fullDayH).toFixed(2)) : 0);
 
       await tx.hrAttendance.upsert({
         where: {

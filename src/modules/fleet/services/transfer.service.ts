@@ -5,9 +5,8 @@
 import { Prisma, TransferStatus } from '@prisma/client';
 import { prisma } from '../../../database/prisma';
 import { ApiError } from '../../../utils/ApiError';
-import { UserAuthContext } from '../../../utils/currentUser';
+import { UserAuthContext, hasEditTick } from '../../../utils/currentUser';
 import { assertFirmWritable, resolveFirmScope } from '../../../utils/firmScope';
-import { isAdminRole } from '../../../middleware/requireCostAccess';
 import { documentSequenceService } from '../../../services/documentSequence.service';
 import { toIstDateString } from '../lib/istDate';
 import { loadMachineInScope, pageOf, requireUserId } from './common';
@@ -70,7 +69,7 @@ async function load(ctx: UserAuthContext, id: string): Promise<Row> {
 
 /** Admins, or the responsible person of the machine's current assignment, may move a machine on. */
 async function assertMayMove(ctx: UserAuthContext, machineId: string) {
-  if (isAdminRole(ctx.role)) return;
+  if (hasEditTick(ctx, 'asset_all', 'maint_assignments', 'maint_machines')) return;
   const a = await prisma.machineAssignment.findFirst({ where: { machineId, endedAt: null }, select: { responsibleUserId: true } });
   if (!a || a.responsibleUserId === null || a.responsibleUserId !== ctx.userId) throw ApiError.forbidden('Only an admin or the machine\'s responsible person can do this');
 }
@@ -136,7 +135,7 @@ export const transferService = {
   /** Optional step: a firm that wants sign-off before the machine leaves can require it (the UI offers it, the API allows skipping it). */
   async approve(ctx: UserAuthContext, id: string) {
     const userId = requireUserId(ctx);
-    if (!isAdminRole(ctx.role)) throw ApiError.forbidden('Only an admin can approve a transfer');
+    if (!hasEditTick(ctx, 'asset_all', 'maint_assignments', 'maint_machines')) throw ApiError.forbidden('Only an admin can approve a transfer');
     const t = await load(ctx, id);
     assertFirmWritable(ctx, t.fromFirmId);
     if (t.status !== 'REQUESTED') throw ApiError.conflict(`This transfer is ${t.status}; only a requested transfer can be approved`);
@@ -203,7 +202,7 @@ export const transferService = {
     if (reason.trim().length < 3) throw ApiError.badRequest('Give a reason for cancelling (at least 3 characters)');
     const t = await load(ctx, id);
     assertFirmWritable(ctx, t.fromFirmId);
-    if (!(isAdminRole(ctx.role) || t.requestedById === userId)) throw ApiError.forbidden('Only an admin or the person who requested the transfer can cancel it');
+    if (!(hasEditTick(ctx, 'asset_all', 'maint_assignments', 'maint_machines') || t.requestedById === userId)) throw ApiError.forbidden('Only an admin or the person who requested the transfer can cancel it');
     if (t.status !== 'REQUESTED' && t.status !== 'APPROVED') throw ApiError.conflict(`This transfer is ${t.status}; it can only be cancelled before it is dispatched`);
     await prisma.$transaction(async (tx) => {
       await tx.machineTransfer.update({ where: { id }, data: { status: 'CANCELLED', cancelReason: reason.trim() } });

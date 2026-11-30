@@ -7,8 +7,8 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../../database/prisma';
 import { ApiError } from '../../../utils/ApiError';
-import { UserAuthContext } from '../../../utils/currentUser';
-import { canViewCost, isAdminRole } from '../../../middleware/requireCostAccess';
+import { UserAuthContext, hasEditTick } from '../../../utils/currentUser';
+import { canViewCost } from '../../../middleware/requireCostAccess';
 import { currentReadings } from '../../fleet/lib/currentReading';
 import { toIstDateString } from '../../fleet/lib/istDate';
 import { machineAccessWhere } from '../../fleet/lib/machineAccess';
@@ -149,7 +149,7 @@ export const recordService = {
       : null;
 
     const a = await prisma.machineAssignment.findFirst({ where: { machineId, endedAt: null }, select: { responsibleUserId: true } });
-    const mayScheduleService = isAdminRole(ctx.role) || a?.responsibleUserId === ctx.userId || full.defaultResponsibleId === ctx.userId;
+    const mayScheduleService = hasEditTick(ctx, 'maint_records') || a?.responsibleUserId === ctx.userId || full.defaultResponsibleId === ctx.userId;
 
     return {
       machine: {
@@ -210,7 +210,7 @@ export const recordService = {
           }
         : {}),
       canScheduleService: mayScheduleService && full.ownershipType === 'OWNED',
-      canManageSchedules: isAdminRole(ctx.role),
+      canManageSchedules: hasEditTick(ctx, 'maint_records'),
     };
   },
 

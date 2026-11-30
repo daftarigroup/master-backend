@@ -10,7 +10,7 @@ export class PMSService {
 
   // --- Projects ---
   async listProjects(user?: any, query?: any) {
-    const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.administrate === true;
+    const isSuperAdmin = user?.role === 'SUPER_ADMIN';
     let contractorNames: string[] | undefined;
 
     // Firm/contractor access scoping for non-admins if permittedFirms/firm_access exists

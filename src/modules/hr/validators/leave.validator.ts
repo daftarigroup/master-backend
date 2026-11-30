@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const leaveDayEntrySchema = z.object({
-  date: z.string(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   type: z.enum(['full', 'half']),
   half: z.enum(['first', 'second']).optional(),
   decision: z.enum(['approved', 'rejected']).optional(),
@@ -34,7 +34,7 @@ export const submitLeaveSchema = z.object({
 
 export const updateLeaveStatusSchema = z.object({
   body: z.object({
-    status: z.enum(['approved', 'rejected', 'pending']),
+    status: z.enum(['approved', 'partial', 'rejected', 'pending']),
     remarks: z.string().optional().nullable(),
     leaveDays: z.array(leaveDayEntrySchema).optional(),
     taskDecisions: z.array(taskTransferDecisionSchema).optional(),

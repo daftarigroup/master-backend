@@ -4,9 +4,8 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../../database/prisma';
 import { ApiError } from '../../../utils/ApiError';
-import { UserAuthContext } from '../../../utils/currentUser';
+import { UserAuthContext, hasEditTick } from '../../../utils/currentUser';
 import { assertFirmWritable } from '../../../utils/firmScope';
-import { isAdminRole } from '../../../middleware/requireCostAccess';
 import { DerivedStatus, isInFleet } from '../cost/utilization';
 import { AssignmentWindow, DateWindow, MachineDayFacts, availabilityRow } from '../lib/availability';
 import { toIstDateString } from '../lib/istDate';
@@ -20,7 +19,7 @@ const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : 
 const addDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
 function requireAdmin(ctx: UserAuthContext) {
-  if (!isAdminRole(ctx.role)) throw ApiError.forbidden('Only an admin can change assignments');
+  if (!hasEditTick(ctx, 'asset_all', 'maint_assignments', 'maint_machines')) throw ApiError.forbidden('Only an admin can change assignments');
 }
 
 const MACHINE_INCLUDE = {

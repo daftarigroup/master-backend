@@ -1,3 +1,4 @@
+import { hasEditTick } from '../../../utils/currentUser';
 // Loads a work order for a caller and decides what they may do with it. Every by-id work-order action goes through here.
 //
 //   visibility   another firm's work order is a 404 (its existence is not disclosed). A site user (role USER) sees only the work
@@ -82,7 +83,7 @@ const RULES: Record<Exclude<WorkOrderAction, 'view'>, (a: { userId: bigint | nul
 export async function authorize(ctx: UserAuthContext, id: string, action: WorkOrderAction): Promise<GuardedWorkOrder> {
   const wo = await loadVisibleWorkOrder(ctx, id);
   if (action === 'view') return wo;
-  const decision = RULES[action]({ userId: ctx.userId, role: ctx.role }, factsOf(wo));
+  const decision = RULES[action]({ userId: ctx.userId, role: ctx.role, approver: hasEditTick(ctx, 'maint_pending') } as { userId: bigint | null; role: string }, factsOf(wo));
   if (!decision.ok) throw ApiError.forbidden(decision.reason);
   return wo;
 }

@@ -20,6 +20,8 @@ export interface WorkOrderFacts {
 export interface Actor {
   userId: bigint | null;
   role: string;
+  /** EDIT ticked on Pending Approvals: approves like an admin */
+  approver?: boolean;
 }
 
 export type Decision = { ok: true } | { ok: false; reason: string };
@@ -40,7 +42,7 @@ export function canApprove(actor: Actor, f: WorkOrderFacts): Decision {
   // SUPER_ADMIN has full access to all data and all approval stages
   if (isSuperAdmin(actor)) return yes;
   if (authors(f).some((id) => id === actor.userId)) return no('You cannot approve work you submitted yourself');
-  if (isAdmin(actor)) return yes;
+  if (isAdmin(actor) || actor.approver) return yes;
   if (f.responsibleId === null) return no('This work order has no responsible person: an admin must approve it');
   // the responsible person approves unless they are also the assignee or the submitter (then an admin does)
   if (same(f.responsibleId, f.assigneeId) || authors(f).some((id) => id === f.responsibleId)) {

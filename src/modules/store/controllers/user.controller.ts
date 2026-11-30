@@ -4,6 +4,7 @@ import { prisma } from '../../../database/prisma';
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
 import { config } from '../../../config';
+import { pageMode } from '../../../middleware/pageAccess';
 import type { AuthenticatedRequest } from '../../../middleware/auth.middleware';
 
 function parseUserPayload(body: any) {
@@ -23,7 +24,7 @@ function parseUserPayload(body: any) {
 
   if (body.role !== undefined) {
     const r = String(body.role || '').toUpperCase();
-    if (r === 'SUPER_ADMIN' || r === 'ADMIN' || r === 'USER') {
+    if (r === 'SUPER_ADMIN' || r === 'ADMIN' || r === 'USER' || r === 'HO') {
       payload.role = r;
     }
   }
@@ -107,6 +108,9 @@ function parseUserPayload(body: any) {
     }
   });
 
+  delete payload.administrate;
+  if (payload.role) payload.administrate = payload.role === 'SUPER_ADMIN';
+
   return payload;
 }
 
@@ -119,22 +123,23 @@ async function loadCaller(req: Request) {
 
 type Caller = NonNullable<Awaited<ReturnType<typeof loadCaller>>>;
 
-// The Manage Users page can be given to a plain USER (page key manage_users), so the server checks the same things the page does.
+// The Manage Users page can be given to anyone. It lets them manage users; it does not make them an admin.
 function canManageUsers(caller: Caller | null): boolean {
   if (!caller) return false;
-  if (caller.role === 'SUPER_ADMIN' || caller.role === 'ADMIN' || caller.administrate) return true;
-  const pa: any = caller.page_access;
-  const entry = pa && typeof pa === 'object' ? pa.manage_users : undefined;
-  return Boolean(entry) && entry !== 'NONE';
+  return caller.role === 'SUPER_ADMIN' || pageMode(caller.page_access, 'manage_users') === 'EDIT';
 }
 
-// Only a SUPER_ADMIN may hand out or touch the SUPER_ADMIN role.
+// SUPER_ADMIN / HO accounts are for a super admin only; ADMIN accounts for a super admin or an admin.
 function assertCanTouchRole(caller: Caller, targetRole: string | null | undefined, newRole?: string) {
   if (caller.role === 'SUPER_ADMIN') return;
-  if (targetRole === 'SUPER_ADMIN' || newRole === 'SUPER_ADMIN') {
-    throw new ApiError(403, 'Only a super admin can create, change or delete a super admin');
+  const restricted = caller.role === 'ADMIN' ? ['SUPER_ADMIN', 'HO'] : ['SUPER_ADMIN', 'HO', 'ADMIN'];
+  if (restricted.includes(targetRole ?? '') || restricted.includes(newRole ?? '')) {
+    throw new ApiError(403, 'Forbidden: you cannot create, change or delete a user with that role');
   }
 }
+
+// Nobody but a super admin may change their own access.
+const OWN_ACCESS_FIELDS = ['role', 'page_access', 'system_access', 'firm_access', 'modify_access'];
 
 export class UserController {
   // GET /api/store/users: also the assignee picker of the checklist screens, so any logged-in user may read it, but only a user
@@ -278,6 +283,11 @@ export class UserController {
     const target = await prisma.user.findUnique({ where: { id: BigInt(id) } });
     if (!target) throw new ApiError(404, 'User not found');
     assertCanTouchRole(caller!, target.role, userData.role);
+    if (caller!.role !== 'SUPER_ADMIN' && target.id === caller!.id) {
+      for (const key of Object.keys(userData)) {
+        if (OWN_ACCESS_FIELDS.includes(key) || typeof userData[key] === 'boolean') delete userData[key];
+      }
+    }
 
     const updated = await prisma.user.update({
       where: { id: BigInt(id) },

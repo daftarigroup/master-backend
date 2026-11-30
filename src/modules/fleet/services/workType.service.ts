@@ -2,9 +2,8 @@
 // gets the default set the first time its list is read; an admin can add and retire types.
 import { prisma } from '../../../database/prisma';
 import { ApiError } from '../../../utils/ApiError';
-import { UserAuthContext } from '../../../utils/currentUser';
+import { UserAuthContext, hasEditTick } from '../../../utils/currentUser';
 import { assertFirmWritable, requireSingleFirm } from '../../../utils/firmScope';
-import { isAdminRole } from '../../../middleware/requireCostAccess';
 import { isUniqueViolation } from './common';
 
 export const DEFAULT_WORK_TYPES = ['Excavation', 'Backfilling', 'Loading', 'Hauling', 'Levelling', 'Lifting', 'Pumping', 'Other'];
@@ -23,7 +22,7 @@ export const workTypeService = {
   },
 
   async create(ctx: UserAuthContext, body: { firmId: bigint; name: string }) {
-    if (!isAdminRole(ctx.role)) throw ApiError.forbidden('Only an admin can add work types');
+    if (!hasEditTick(ctx, 'asset_work_log_approve')) throw ApiError.forbidden('Only an admin can add work types');
     assertFirmWritable(ctx, body.firmId);
     const last = await prisma.workType.aggregate({ where: { firmId: body.firmId }, _max: { sortOrder: true } });
     try {
@@ -35,7 +34,7 @@ export const workTypeService = {
   },
 
   async update(ctx: UserAuthContext, id: string, body: { name?: string; isActive?: boolean; sortOrder?: number }) {
-    if (!isAdminRole(ctx.role)) throw ApiError.forbidden('Only an admin can change work types');
+    if (!hasEditTick(ctx, 'asset_work_log_approve')) throw ApiError.forbidden('Only an admin can change work types');
     const row = await prisma.workType.findUnique({ where: { id } });
     if (!row) throw ApiError.notFound('Work type not found');
     assertFirmWritable(ctx, row.firmId);

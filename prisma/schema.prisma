@@ -17,6 +17,7 @@ enum Role {
   SUPER_ADMIN
   ADMIN
   USER
+  HO
 }
 
 enum TaskStatus {
@@ -1550,6 +1551,10 @@ model Employee {
   employment_type  String?   @db.Text
   joining_place    String?   @db.Text
   attendance_mode  String?   @db.Text
+  timing_type      String?   @db.Text // 'Site' | 'Office'
+  dob              String?   @db.Text // YYYY-MM-DD
+  shift_start      String?   @db.Text // HH:MM
+  shift_end        String?   @db.Text // HH:MM
   probation_months Int?
 
   // Financial & Compensation
@@ -4406,3 +4411,25 @@ model PMSPOItem {
   @@map("pms_po_item")
 }
 
+
+model SupportQuery {
+  id                  BigInt    @id @default(autoincrement())
+  raised_by_id        BigInt
+  reported_by_id      BigInt
+  reported_by_name    String    @db.Text
+  assigned_to_id      BigInt?
+  assigned_to_name    String?   @db.Text
+  system_name         String    @db.Text
+  stage               String    @db.Text
+  problem             String    @db.Text
+  expected_solution   String    @db.Text
+  expected_date       String    @db.Text // YYYY-MM-DD
+  status              String    @default("Pending") // Pending | In Progress | Resolved
+  resolved_at         DateTime? @db.Timestamptz()
+  created_at          DateTime  @default(now()) @db.Timestamptz()
+  updated_at          DateTime  @default(now()) @updatedAt @db.Timestamptz()
+
+  @@index([reported_by_id])
+  @@index([assigned_to_id])
+  @@map("support_query")
+}

@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../../../middleware/auth.middleware';
 import { IndentService } from '../services/indent.service';
+import { limitedFirmIds } from '../../../middleware/pageAccess';
 import { asyncHandler } from '../../../utils/asyncHandler';
 
 export class IndentController {
@@ -11,9 +12,11 @@ export class IndentController {
   }
 
   getIndents = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const permittedFirms = req.query.permittedFirms
-      ? String(req.query.permittedFirms).split(',')
-      : undefined;
+    // the caller's own projects decide; the query string can only narrow them
+    const requested = req.query.permittedFirms ? String(req.query.permittedFirms).split(',') : undefined;
+    const own = limitedFirmIds(req)?.map(String);
+    const narrowed = own && requested ? own.filter((id) => requested.includes(id)) : [];
+    const permittedFirms = own ? (narrowed.length ? narrowed : own.length ? own : ['-1']) : requested;
 
     const data = await this.service.getAllIndents(permittedFirms);
 
