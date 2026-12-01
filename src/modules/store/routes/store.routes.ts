@@ -6,6 +6,7 @@ import { GenericController } from '../controllers/generic.controller';
 import { UploadController } from '../controllers/upload.controller';
 import { VendorBidController } from '../controllers/vendorBid.controller';
 import { StockController } from '../controllers/stock.controller';
+import { ItemSaveController } from '../controllers/itemSave.controller';
 import { ApiError } from '../../../utils/ApiError';
 import { STORE_ENTITY_TABLES } from '../lib/entityTables';
 import { validate } from '../../../middleware/validate.middleware';
@@ -32,6 +33,7 @@ const stageResetController = new StageResetController();
 const poController = new POController();
 const vendorBidController = new VendorBidController();
 const stockController = new StockController();
+const itemSaveController = new ItemSaveController();
 
 // ==================== LOGIN GATE ====================
 // Every Store route needs a logged-in user except the few that a browser calls with no login. This list is the ONLY way in
@@ -58,6 +60,9 @@ router.use((req, res, next) => (isPublicStoreRequest(req) ? next() : requireLogi
 
 // ==================== STOCK ====================
 router.get('/inventory/stock', stockController.getStock);
+
+// ==================== ITEM MASTER ====================
+router.post('/items/save', itemSaveController.save);
 
 // ==================== PURCHASE ORDER QUEUED ROUTES ====================
 router.get('/po/next-number', poController.getNextPoNumber);

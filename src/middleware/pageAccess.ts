@@ -75,7 +75,7 @@ const MASTER_TABLES =
 const WORK_ORDERS = ['maint_work_orders', 'maint_pending'];
 const MACHINES = ['maint_machines', 'maint_add_machine', 'asset_all', 'asset_equipment', 'asset_onboarding'];
 const PMS = [
-  'pms_create_indent', 'pms_indent_approval', 'pms_vendor_rate', 'pms_rate_approval', 'pms_po', 'pms_final_approval',
+  'pms_projects', 'pms_create_indent', 'pms_indent_approval', 'pms_vendor_rate', 'pms_rate_approval', 'pms_po', 'pms_final_approval',
   'pms_drawings', 'pms_execution', 'pms_billing', 'pms_sub_billing', 'pms_documents', 'pms_share_logs',
 ];
 
@@ -86,6 +86,7 @@ const WRITE_RULES: Record<string, Rule[]> = {
     [/^\/entity\/working_day_calendar(\/|$)/, ['working_calendar']],
     // masters can also be added inline from the indent / PO screens
     [MASTER_TABLES, ['master_registry', 'create_indent', 'create_po', 'create_enquiry', 'vendor_rates']],
+    [/^\/items\/save$/, ['master_registry', 'create_indent', 'create_po', 'create_enquiry', 'vendor_rates']],
     // indents: one rule per stage
     [/^\/indents\/[^/]+\/approval$/, ['indent_approval']],
     [/^\/indents\/[^/]+\/specifications$/, ['create_indent', 'indent_approval']],
@@ -173,7 +174,18 @@ const WRITE_RULES: Record<string, Rule[]> = {
     [/^\/indents/, ['pms_create_indent']],
     [/^\/pos/, ['pms_po']],
     [/^\/(documents|email-logs)/, ['pms_documents', 'pms_share_logs', 'pms_drawings']],
-    [/./, PMS],
+    [/^\/contract-vendors/, ['pms_po']],
+    [/^\/product-imf/, ['pms_execution', 'pms_po']],
+    // billing: RA bills are also raised from the execution pages; changing or deleting one needs a billing tick
+    [/^\/projects\/[^/]+\/rm-bills$/, ['pms_billing', 'pms_sub_billing', 'pms_execution']],
+    [/^\/rm-bills/, ['pms_billing', 'pms_sub_billing']],
+    [/^\/projects\/[^/]+\/(final-approval|finalize-consultant)$/, ['pms_final_approval']],
+    [/^\/projects\/[^/]+\/(drawings|drawing-upload)$/, ['pms_drawings']],
+    // design, minors and schedules are edited from both the drawing and the execution pages
+    [/^\/(projects\/[^/]+\/(design|minors)$|minors\/)/, ['pms_drawings', 'pms_execution']],
+    [/^\/(projects\/[^/]+\/(executions|actuals|stage-entries|material-requirements|calc-state)|executions|actuals|stage-entries|material-requirements)(\/|$)/, ['pms_execution']],
+    // the project itself, and (catch-all) any new route until it gets its own rule
+    [/./, ['pms_projects']],
   ],
   checklist: [
     [/^\/(checklist|delegation)-task\/[^/]+\/submit$/, ['checklist_submit_check', 'checklist_submit_del']],
