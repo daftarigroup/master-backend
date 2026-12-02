@@ -25,7 +25,7 @@ class EquipmentOnboardingService {
       const po = it.indent.pos.find((p) => p.po_number === it.po_number);
       if (po?.status === 'Cancelled') return [];
       const quantity = Math.max(1, Math.round(Number(it.quantity)));
-      const onboarded = done.get(it.id) ?? 0;
+      const onboarded = (done.get(it.id) ?? 0) + (it.machine_id ? 1 : 0); // an asset picked from the fleet is already onboarded
       return [{
         indent_item_id: it.id,
         equipment_name: it.product_name,

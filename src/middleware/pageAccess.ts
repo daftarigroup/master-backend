@@ -168,6 +168,8 @@ const WRITE_RULES: Record<string, Rule[]> = {
   ],
   pms: [
     [/^\/equipment-onboarding/, ['asset_onboarding']],
+    [/^\/indents\/items\/[^/]+\/asset$/, ['pms_po', 'pms_create_indent']],
+    [/^\/equipment-bills/, ['pms_billing', 'pms_sub_billing']],
     [/^\/indents\/[^/]+\/approve$/, ['pms_indent_approval']],
     [/^\/indents\/[^/]+\/vendor-rates$/, ['pms_vendor_rate']],
     [/^\/indents\/[^/]+\/(approval|technical-approval|management-approval)$/, ['pms_rate_approval']],

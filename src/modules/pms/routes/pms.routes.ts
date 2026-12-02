@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { currentUserContext } from '../../../utils/currentUser';
+import { equipmentBillingService } from '../services/equipmentBilling.service';
 import { equipmentOnboardingService } from '../services/equipmentOnboarding.service';
 import { projectController } from '../controllers/project.controller';
 import { minorController } from '../controllers/minor.controller';
@@ -14,6 +15,27 @@ import { validate } from '../../../middleware/validate.middleware';
 import { createProjectSchema, updateProjectSchema, createMinorSchema } from '../validators/project.validator';
 
 const router = Router();
+
+// ==================== EQUIPMENT BILLING (hired machines: min monthly hours vs logged runtime hours) ====================
+router.get('/equipment-billing/contracts', asyncHandler(async (_req: Request, res: Response) => {
+  res.json({ success: true, data: await equipmentBillingService.contracts() });
+}));
+router.get('/equipment-billing/preview', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await equipmentBillingService.preview(req.query) });
+}));
+router.get('/equipment-bills', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await equipmentBillingService.list(req.query) });
+}));
+router.post('/equipment-bills', asyncHandler(async (req: Request, res: Response) => {
+  res.status(201).json({ success: true, data: await equipmentBillingService.create(req.body), message: 'Equipment bill generated' });
+}));
+router.patch('/equipment-bills/:id/status', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await equipmentBillingService.setStatus(req.params.id, req.body?.status) });
+}));
+router.delete('/equipment-bills/:id', asyncHandler(async (req: Request, res: Response) => {
+  await equipmentBillingService.remove(req.params.id);
+  res.json({ success: true, message: 'Equipment bill deleted' });
+}));
 
 // ==================== EQUIPMENT ONBOARDING (Asset module) ====================
 router.get('/equipment-onboarding', asyncHandler(async (_req: Request, res: Response) => {
@@ -113,6 +135,8 @@ router.patch('/indents/:id/approval', indentController.approval);
 router.patch('/indents/:id/technical-approval', indentController.technicalApproval);
 router.patch('/indents/:id/management-approval', indentController.managementApproval);
 router.delete('/indents/:id', indentController.delete);
+router.get('/equipment-assets', indentController.listAssets);
+router.patch('/indents/items/:itemId/asset', indentController.setItemAsset);
 
 // ==================== PURCHASE ORDERS ====================
 router.get('/contract-vendors', contractVendorController.list);

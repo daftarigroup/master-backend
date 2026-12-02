@@ -13,6 +13,14 @@ export class IndentController {
     res.status(201).json({ success: true, data: indent, message: 'Indent created successfully' });
   });
 
+  listAssets = asyncHandler(async (_req: Request, res: Response) => {
+    res.json({ success: true, data: await pmsProcurementService.listAssets() });
+  });
+
+  setItemAsset = asyncHandler(async (req: Request, res: Response) => {
+    res.json({ success: true, data: await pmsProcurementService.setItemAsset(req.params.itemId, req.body) });
+  });
+
   approve = asyncHandler(async (req: Request, res: Response) => {
     const indent = await pmsProcurementService.approveIndent(req.params.id, req.body, (req as any).user);
     res.json({ success: true, data: indent, message: `Indent ${indent.indent_number} ${indent.indent_status}` });

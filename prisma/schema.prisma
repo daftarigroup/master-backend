@@ -4295,6 +4295,8 @@ model PMSIndentItem {
   equipment_type            String?   @db.Text
   expected_time             String?   @db.Text
   day_charge                Decimal?  @db.Decimal(15, 2)
+  min_monthly_hours         Decimal?  @db.Decimal(10, 2)
+  machine_id                String?   @db.Text // existing fleet asset (Machine.id) used for this equipment line
   // Item-wise approval / PO tracking (one indent can hold several items that move through the stages separately)
   indent_status             String?   @db.Text
   approval_status           String?   @db.Text
@@ -4335,6 +4337,7 @@ model PMSIndentVendor {
 model PMSPO {
   id                    Int         @id @default(autoincrement())
   po_number             String      @unique @db.Text
+  doc_type              String      @default("PO") @db.Text // PO | WO (work order, for equipment)
   po_date               DateTime
   // Nullable since pms_indent_po_v1: a PO can be raised without an indent
   indent_id             Int?
@@ -4432,4 +4435,36 @@ model SupportQuery {
   @@index([reported_by_id])
   @@index([assigned_to_id])
   @@map("support_query")
+}
+
+// Monthly bill for hired equipment: max(actual runtime hours, min monthly hours) x rate per hour
+model PMSEquipmentBill {
+  id              Int      @id @default(autoincrement())
+  bill_no         String   @unique @db.Text
+  machine_id      String   @db.Text
+  machine_name    String   @db.Text
+  registration_no String?  @db.Text
+  po_number       String?  @db.Text // the work order
+  project_id      BigInt?
+  project_name    String?  @db.Text
+  vendor_name     String?  @db.Text
+  period_year     Int
+  period_month    Int
+  actual_hours    Decimal  @db.Decimal(10, 2)
+  min_hours       Decimal  @db.Decimal(10, 2)
+  billable_hours  Decimal  @db.Decimal(10, 2)
+  extra_hours     Decimal  @db.Decimal(10, 2)
+  rate_per_hour   Decimal  @db.Decimal(15, 2)
+  base_amount     Decimal  @db.Decimal(15, 2)
+  gst_percent     Decimal  @default(0) @db.Decimal(5, 2)
+  gst_amount      Decimal  @default(0) @db.Decimal(15, 2)
+  total_amount    Decimal  @db.Decimal(15, 2)
+  log_count       Int      @default(0)
+  status          String   @default("Generated") @db.Text // Generated | Applied (deducted on a sub contractor bill)
+  remarks         String?  @db.Text
+  created_at      DateTime @default(now())
+
+  @@unique([machine_id, period_year, period_month])
+  @@index([project_id])
+  @@map("pms_equipment_bill")
 }
