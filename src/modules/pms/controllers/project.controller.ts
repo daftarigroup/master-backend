@@ -36,6 +36,11 @@ export class ProjectController {
     res.json({ success: true, message: 'Project deleted successfully' });
   });
 
+  getFieldData = asyncHandler(async (req: Request, res: Response) => {
+    const data = await pmsService.getFieldData(String(req.params.id));
+    res.json({ success: true, data });
+  });
+
   // Design
   getDesign = asyncHandler(async (req: Request, res: Response) => {
     const rows = await pmsService.getDesign(String(req.params.id));

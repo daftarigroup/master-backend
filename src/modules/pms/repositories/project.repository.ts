@@ -21,20 +21,40 @@ export class PMSRepository {
     });
   }
 
+  // Design / execution / actual rows belong to a project or to one of its minors:
+  // project_id is always the project, project_no is the project's serial no or the minor's id.
+  async findDataOwner(identifier: string | number | bigint) {
+    const project = await this.findProjectByIdOrSerial(identifier);
+    if (project) return { id: project.id, serial_no: project.serial_no };
+    const minor = await prisma.pMSProjectMinor.findUnique({ where: { id: String(identifier).trim() } });
+    return minor ? { id: minor.project_id, serial_no: minor.id } : null;
+  }
+
+  async getFieldData(projectId: bigint) {
+    const where = { project_id: projectId };
+    const [minors, designs, executions, actuals] = await Promise.all([
+      prisma.pMSProjectMinor.findMany({ where, orderBy: { created_at: 'asc' } }),
+      prisma.pMSProjectDesign.findMany({ where }),
+      prisma.pMSProjectExecution.findMany({ where, orderBy: { id: 'asc' } }),
+      prisma.pMSProjectActual.findMany({ where, orderBy: { id: 'asc' } }),
+    ]);
+    return { minors, designs, executions, actuals };
+  }
+
   // --- Project CRUD ---
+  async firmNames(ids: bigint[]) {
+    const firms = await prisma.firm.findMany({ where: { id: { in: ids } }, select: { firm_name: true } });
+    return firms.map((f) => f.firm_name);
+  }
+
   async listProjects(filters?: {
     search?: string;
     status?: string;
-    contractorNames?: string[];
   }) {
     const where: any = {};
 
     if (filters?.status) {
       where.status = filters.status;
-    }
-
-    if (filters?.contractorNames && filters.contractorNames.length > 0) {
-      where.contractor_name = { in: filters.contractorNames };
     }
 
     if (filters?.search) {
@@ -125,8 +145,10 @@ export class PMSRepository {
   }
 
   async createMinor(data: any) {
-    return prisma.pMSProjectMinor.create({
-      data,
+    return prisma.pMSProjectMinor.upsert({
+      where: { id: data.id },
+      create: data,
+      update: data,
     });
   }
 
@@ -138,18 +160,24 @@ export class PMSRepository {
   }
 
   async deleteMinor(minorId: string) {
-    return prisma.pMSProjectMinor.delete({
-      where: { id: minorId },
-    });
+    const where = { project_no: minorId };
+    const [, , , , minor] = await prisma.$transaction([
+      prisma.pMSProjectDesign.deleteMany({ where }),
+      prisma.pMSProjectExecution.deleteMany({ where }),
+      prisma.pMSProjectActual.deleteMany({ where }),
+      prisma.pMSStageEntry.deleteMany({ where }),
+      prisma.pMSProjectMinor.delete({ where: { id: minorId } }),
+    ]);
+    return minor;
   }
 
   // --- Design ---
   async getDesign(projectIdOrSerial: string | number | bigint) {
-    const project = await this.findProjectByIdOrSerial(projectIdOrSerial);
-    if (!project) return null;
+    const owner = await this.findDataOwner(projectIdOrSerial);
+    if (!owner) return null;
 
-    return prisma.pMSProjectDesign.findFirst({
-      where: { project_id: project.id },
+    return prisma.pMSProjectDesign.findUnique({
+      where: { project_no: owner.serial_no },
     });
   }
 
@@ -169,10 +197,10 @@ export class PMSRepository {
 
   // --- DPR Execution ---
   async listExecutions(projectIdOrSerial: string | number | bigint, stageNumber?: number) {
-    const project = await this.findProjectByIdOrSerial(projectIdOrSerial);
-    if (!project) return [];
+    const owner = await this.findDataOwner(projectIdOrSerial);
+    if (!owner) return [];
 
-    const where: any = { project_id: project.id };
+    const where: any = { project_no: owner.serial_no };
     if (stageNumber !== undefined) where.stage_number = stageNumber;
 
     return prisma.pMSProjectExecution.findMany({
@@ -182,13 +210,22 @@ export class PMSRepository {
   }
 
   async createExecution(data: any) {
+    if (data.entry_id) {
+      const row = await prisma.pMSProjectExecution.findFirst({
+        where: { project_no: data.project_no, entry_id: data.entry_id },
+        select: { id: true },
+      });
+      if (row) return prisma.pMSProjectExecution.update({ where: { id: row.id }, data });
+    }
     return prisma.pMSProjectExecution.create({
       data,
     });
   }
 
   async updateExecution(entryId: string | number | bigint, data: any) {
-    const id = BigInt(String(entryId));
+    const key = String(entryId);
+    const row = await prisma.pMSProjectExecution.findFirst({ where: { entry_id: key }, select: { id: true } });
+    const id = row ? row.id : BigInt(key);
     return prisma.pMSProjectExecution.update({
       where: { id },
       data,
@@ -196,7 +233,9 @@ export class PMSRepository {
   }
 
   async deleteExecution(entryId: string | number | bigint) {
-    const id = BigInt(String(entryId));
+    const key = String(entryId);
+    const row = await prisma.pMSProjectExecution.findFirst({ where: { entry_id: key }, select: { id: true } });
+    const id = row ? row.id : BigInt(key);
     return prisma.pMSProjectExecution.delete({
       where: { id },
     });
@@ -204,10 +243,10 @@ export class PMSRepository {
 
   // --- Actual Measurements ---
   async listActuals(projectIdOrSerial: string | number | bigint, stageNumber?: number) {
-    const project = await this.findProjectByIdOrSerial(projectIdOrSerial);
-    if (!project) return [];
+    const owner = await this.findDataOwner(projectIdOrSerial);
+    if (!owner) return [];
 
-    const where: any = { project_id: project.id };
+    const where: any = { project_no: owner.serial_no };
     if (stageNumber !== undefined) where.stage_number = stageNumber;
 
     return prisma.pMSProjectActual.findMany({
@@ -217,6 +256,13 @@ export class PMSRepository {
   }
 
   async createActual(data: any) {
+    if (data.entry_id) {
+      const row = await prisma.pMSProjectActual.findFirst({
+        where: { project_no: data.project_no, entry_id: data.entry_id },
+        select: { id: true },
+      });
+      if (row) return prisma.pMSProjectActual.update({ where: { id: row.id }, data });
+    }
     return prisma.pMSProjectActual.create({
       data,
     });
@@ -233,7 +279,9 @@ export class PMSRepository {
   }
 
   async deleteActual(entryId: string | number | bigint) {
-    const id = BigInt(String(entryId));
+    const key = String(entryId);
+    const row = await prisma.pMSProjectActual.findFirst({ where: { entry_id: key }, select: { id: true } });
+    const id = row ? row.id : BigInt(key);
     return prisma.pMSProjectActual.delete({
       where: { id },
     });

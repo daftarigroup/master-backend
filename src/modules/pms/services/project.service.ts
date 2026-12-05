@@ -1,6 +1,8 @@
 import { pmsRepository } from '../repositories/project.repository';
 import { ApiError } from '../../../utils/ApiError';
 
+const sameName = (name: string) => name.trim().toLowerCase();
+
 export class PMSService {
   private parseDate(val: any): Date | null {
     if (!val) return null;
@@ -10,19 +12,16 @@ export class PMSService {
 
   // --- Projects ---
   async listProjects(user?: any, query?: any) {
-    const isSuperAdmin = user?.role === 'SUPER_ADMIN';
-    let contractorNames: string[] | undefined;
-
-    // Firm/contractor access scoping for non-admins if permittedFirms/firm_access exists
-    if (!isSuperAdmin && user?.permittedFirms && user.permittedFirms.length > 0) {
-      contractorNames = user.permittedFirms;
-    }
-
-    return pmsRepository.listProjects({
+    const projects = await pmsRepository.listProjects({
       search: query?.search as string,
       status: query?.status as string,
-      contractorNames,
     });
+    if (user?.role === 'SUPER_ADMIN' || user?.role === 'HO') return projects;
+
+    // Project access in Manage Users holds master firm ids; a PMS project belongs to the firm with the same name.
+    const ids = (user?.permittedFirms || []).filter((f: string) => /^\d+$/.test(f)).map(BigInt);
+    const allowed = new Set((await pmsRepository.firmNames(ids)).map(sameName));
+    return projects.filter((p) => allowed.has(sameName(p.project_name)));
   }
 
   async getProject(identifier: string) {
@@ -170,6 +169,12 @@ export class PMSService {
     return pmsRepository.deleteMinor(minorId);
   }
 
+  async getFieldData(projectId: string) {
+    const project = await pmsRepository.findProjectByIdOrSerial(projectId);
+    if (!project) throw new ApiError(404, `Project not found with identifier: ${projectId}`);
+    return pmsRepository.getFieldData(project.id);
+  }
+
   // --- Design ---
   async getDesign(projectId: string) {
     const design = await pmsRepository.getDesign(projectId);
@@ -177,7 +182,7 @@ export class PMSService {
   }
 
   async upsertDesign(projectId: string, rows: any) {
-    const project = await pmsRepository.findProjectByIdOrSerial(projectId);
+    const project = await pmsRepository.findDataOwner(projectId);
     if (!project) throw new ApiError(404, `Project not found with identifier: ${projectId}`);
     return pmsRepository.upsertDesign(project, rows);
   }
@@ -188,7 +193,7 @@ export class PMSService {
   }
 
   async createExecution(projectId: string, data: any) {
-    const project = await pmsRepository.findProjectByIdOrSerial(projectId);
+    const project = await pmsRepository.findDataOwner(projectId);
     if (!project) throw new ApiError(404, `Project not found with identifier: ${projectId}`);
 
     return pmsRepository.createExecution({
@@ -221,7 +226,7 @@ export class PMSService {
   }
 
   async createActual(projectId: string, data: any) {
-    const project = await pmsRepository.findProjectByIdOrSerial(projectId);
+    const project = await pmsRepository.findDataOwner(projectId);
     if (!project) throw new ApiError(404, `Project not found with identifier: ${projectId}`);
 
     return pmsRepository.createActual({

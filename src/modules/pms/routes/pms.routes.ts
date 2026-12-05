@@ -61,6 +61,9 @@ router.delete('/minors/:minorId', minorController.delete);
 router.get('/minors/:minorId/schedule', minorController.getSchedule);
 router.put('/minors/:minorId/schedule', minorController.upsertSchedule);
 
+// Everything entered under a project and its minors, for loading on another browser
+router.get('/projects/:id/field-data', projectController.getFieldData);
+
 // ==================== DESIGN ====================
 router.get('/projects/:id/design', projectController.getDesign);
 router.put('/projects/:id/design', projectController.upsertDesign);
