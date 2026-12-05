@@ -3,6 +3,7 @@ import { prisma } from '../../../database/prisma';
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
 import { HrAuditService } from '../services/hrAudit.service';
+import { pageMode, type PageGuardedRequest } from '../../../middleware/pageAccess';
 
 type LeaveDay = { date: string; type: 'full' | 'half'; half?: 'first' | 'second'; decision?: 'approved' | 'rejected' };
 
@@ -133,6 +134,15 @@ export class LeaveController {
    */
   submit = asyncHandler(async (req: Request, res: Response) => {
     const body = req.body;
+    const { user, pageAccess } = req as PageGuardedRequest;
+    // Only a leave approver (EDIT on Leave Approval) may apply on someone else's behalf
+    if (user?.role !== 'SUPER_ADMIN' && pageMode(pageAccess, 'hr_leave') !== 'EDIT') {
+      const own = user && /^\d+$/.test(String(user.id))
+        ? await prisma.employee.findFirst({ where: { user_id: BigInt(user.id), employee_id: String(body.employeeId) } })
+        : null;
+      if (!own) throw new ApiError(403, 'Forbidden: you can apply leave only for yourself');
+    }
+
     const fromDate = new Date(body.fromDate);
     const toDate = new Date(body.toDate);
 
@@ -156,9 +166,10 @@ export class LeaveController {
         from_date: fromDate,
         to_date: toDate,
         days,
-        leave_days: body.leaveDays || undefined,
+        // A new request carries no decisions: only Leave Approval can grant it
+        leave_days: body.leaveDays?.map(({ decision: _ignored, ...day }: LeaveDay) => day),
         reason: body.reason,
-        status: body.status || 'pending',
+        status: 'pending',
         submitted_by: (req as any).user?.name || body.employeeName,
       },
       include: { employee: { include: { department: true } } },
@@ -291,6 +302,11 @@ export class LeaveController {
       include: { employee: true },
     });
     if (!leave) throw new ApiError(404, 'Leave request not found');
+
+    const { user } = req as PageGuardedRequest;
+    if (user?.role !== 'SUPER_ADMIN' && leave.employee?.user_id != null && String(leave.employee.user_id) === String(user?.id)) {
+      throw new ApiError(403, 'Forbidden: you cannot approve or reject your own leave');
+    }
 
     // The day list is the source of truth: sent by the edit screen, else stored, else the whole range
     const stored: LeaveDay[] = Array.isArray(leave.leave_days) ? (leave.leave_days as unknown as LeaveDay[]) : [];
