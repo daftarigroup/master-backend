@@ -1,8 +1,6 @@
 import { pmsRepository } from '../repositories/project.repository';
 import { ApiError } from '../../../utils/ApiError';
 
-const sameName = (name: string) => name.trim().toLowerCase();
-
 export class PMSService {
   private parseDate(val: any): Date | null {
     if (!val) return null;
@@ -11,17 +9,11 @@ export class PMSService {
   }
 
   // --- Projects ---
-  async listProjects(user?: any, query?: any) {
-    const projects = await pmsRepository.listProjects({
+  async listProjects(query?: any) {
+    return pmsRepository.listProjects({
       search: query?.search as string,
       status: query?.status as string,
     });
-    if (user?.role === 'SUPER_ADMIN' || user?.role === 'HO') return projects;
-
-    // Project access in Manage Users holds master firm ids; a PMS project belongs to the firm with the same name.
-    const ids = (user?.permittedFirms || []).filter((f: string) => /^\d+$/.test(f)).map(BigInt);
-    const allowed = new Set((await pmsRepository.firmNames(ids)).map(sameName));
-    return projects.filter((p) => allowed.has(sameName(p.project_name)));
   }
 
   async getProject(identifier: string) {

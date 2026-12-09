@@ -42,11 +42,6 @@ export class PMSRepository {
   }
 
   // --- Project CRUD ---
-  async firmNames(ids: bigint[]) {
-    const firms = await prisma.firm.findMany({ where: { id: { in: ids } }, select: { firm_name: true } });
-    return firms.map((f) => f.firm_name);
-  }
-
   async listProjects(filters?: {
     search?: string;
     status?: string;

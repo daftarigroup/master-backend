@@ -5,8 +5,7 @@ import { ApiError } from '../../../utils/ApiError';
 
 export class ProjectController {
   list = asyncHandler(async (req: Request, res: Response) => {
-    const user = (req as any).user;
-    const projects = await pmsService.listProjects(user, req.query);
+    const projects = await pmsService.listProjects(req.query);
     res.json({ success: true, data: projects });
   });
 
