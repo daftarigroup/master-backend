@@ -647,6 +647,8 @@ model PoMaster {
   company_email           String?  @db.Text
   advance_percent         Decimal? @default(0)
   advance_amount          Decimal? @default(0)
+  transportation_charges  Decimal? @default(0) @db.Decimal(12, 2)
+  thread_charges          Decimal? @default(0) @db.Decimal(12, 2)
   terms                   String?  @db.Text
   destination_address     String?  @db.Text
   site_engineer_name      String?  @db.Text
