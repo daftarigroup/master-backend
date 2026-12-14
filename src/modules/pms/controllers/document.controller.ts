@@ -14,6 +14,11 @@ export class DocumentController {
     res.status(201).json({ success: true, data: doc, message: 'Document created successfully' });
   });
 
+  updateDocument = asyncHandler(async (req: Request, res: Response) => {
+    const doc = await pmsService.updateDocument(String(req.params.docId), req.body || {});
+    res.json({ success: true, data: doc, message: 'Document updated successfully' });
+  });
+
   deleteDocument = asyncHandler(async (req: Request, res: Response) => {
     await pmsService.deleteDocument(String(req.params.docId));
     res.json({ success: true, message: 'Document deleted successfully' });

@@ -2,6 +2,9 @@ FROM node:22-alpine
 
 WORKDIR /app
 
+# Ghostscript compresses uploaded PDFs (PMS attachments); uploads still work without it
+RUN apk add --no-cache ghostscript
+
 # Copy package metadata & prisma schema
 COPY package*.json ./
 COPY prisma ./prisma/

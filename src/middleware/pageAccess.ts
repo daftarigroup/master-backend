@@ -175,6 +175,7 @@ const WRITE_RULES: Record<string, Rule[]> = {
     [/^\/indents\/[^/]+\/(approval|technical-approval|management-approval)$/, ['pms_rate_approval']],
     [/^\/indents/, ['pms_create_indent']],
     [/^\/pos/, ['pms_po']],
+    [/^\/attachments/, ['pms_documents', 'pms_drawings', 'pms_execution', 'pms_final_approval', 'pms_po']],
     [/^\/(documents|email-logs)/, ['pms_documents', 'pms_share_logs', 'pms_drawings']],
     [/^\/contract-vendors/, ['pms_po']],
     [/^\/product-imf/, ['pms_execution', 'pms_po']],

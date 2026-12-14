@@ -45,6 +45,11 @@ export function buildUploadKey(folderId: string, path: string): string {
 // Reads an object's bytes on the server. Only used where the server itself
 // genuinely needs the content (e.g. attaching a file to an outgoing email) —
 // never for serving files to the browser, which uses presigned GET redirects.
+// Uploads bytes the server itself produced (e.g. a compressed copy). Browser uploads should keep using presigned PUT.
+export async function putObjectToS3(key: string, body: Buffer, contentType: string): Promise<void> {
+  await s3Client.send(new PutObjectCommand({ Bucket: config.aws.bucket, Key: key, Body: body, ContentType: contentType || 'application/octet-stream' }));
+}
+
 export async function getObjectFromS3(key: string) {
   const command = new GetObjectCommand({
     Bucket: config.aws.bucket,

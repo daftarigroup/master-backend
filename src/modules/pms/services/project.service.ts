@@ -1,5 +1,7 @@
 import { pmsRepository } from '../repositories/project.repository';
 import { ApiError } from '../../../utils/ApiError';
+import { parseExpected, staleError } from '../lib/concurrency';
+import { wrapBill, toAmount } from '../lib/rmBill';
 
 export class PMSService {
   private parseDate(val: any): Date | null {
@@ -138,6 +140,12 @@ export class PMSService {
     });
   }
 
+  async getMinor(minorId: string) {
+    const minor = await pmsRepository.getMinor(minorId);
+    if (!minor) throw new ApiError(404, `Minor not found: ${minorId}`);
+    return minor;
+  }
+
   async updateMinor(minorId: string, data: any) {
     const existing = await pmsRepository.getMinor(minorId);
     if (!existing) throw new ApiError(404, `Minor not found: ${minorId}`);
@@ -173,9 +181,21 @@ export class PMSService {
     return design ? design.rows : [];
   }
 
-  async upsertDesign(projectId: string, rows: any) {
+  /** Rows plus the version stamp a client sends back as x-expected-updated-at when it saves. */
+  async getDesignMeta(projectId: string) {
+    const design = await pmsRepository.getDesign(projectId);
+    return { rows: design ? design.rows : [], updated_at: design ? design.updated_at : null };
+  }
+
+  async upsertDesign(projectId: string, rows: any, expectedUpdatedAt?: string | null) {
     const project = await pmsRepository.findDataOwner(projectId);
     if (!project) throw new ApiError(404, `Project not found with identifier: ${projectId}`);
+    const expected = parseExpected(expectedUpdatedAt);
+    if (expected) {
+      const saved = await pmsRepository.upsertDesignIfFresh(project, rows, expected);
+      if (!saved) throw staleError('Design', (await pmsRepository.getDesign(projectId))?.updated_at);
+      return saved;
+    }
     return pmsRepository.upsertDesign(project, rows);
   }
 
@@ -373,7 +393,7 @@ export class PMSService {
     return pmsRepository.getSchedule(minorId);
   }
 
-  async upsertSchedule(minorId: string, data: any) {
+  async upsertSchedule(minorId: string, data: any, expectedUpdatedAt?: string | null) {
     const scheduleData = {
       file_id: data.file_id || data.fileId || null,
       file_url: data.file_url || data.fileUrl || null,
@@ -381,6 +401,12 @@ export class PMSService {
       rows: data.rows || null,
       headers: data.headers || null,
     };
+    const expected = parseExpected(expectedUpdatedAt);
+    if (expected) {
+      const saved = await pmsRepository.upsertScheduleIfFresh(minorId, scheduleData, expected);
+      if (!saved) throw staleError('Schedule', (await pmsRepository.getSchedule(minorId))?.updated_at);
+      return saved;
+    }
     return pmsRepository.upsertSchedule(minorId, scheduleData);
   }
 
@@ -400,22 +426,23 @@ export class PMSService {
       rm_no: data.rm_no || data.rmNo || null,
       bill_type: data.bill_type || data.billType || 'Execution',
       bill_date: this.parseDate(data.bill_date || data.billDate),
-      total_amount: data.total_amount !== undefined ? data.total_amount : (data.totalAmount !== undefined ? data.totalAmount : null),
+      total_amount: toAmount(data.total_amount ?? data.totalAmount ?? data.billAmount),
       status: data.status || 'pending',
-      remarks: data.remarks || null,
+      remarks: data.remarks || data.billRemarks || null,
       entries: data.entries || [],
-      calculations: data.calculations || null,
+      // a browser bill (has its own id) is kept whole inside calculations so nothing is lost
+      calculations: data.id ? wrapBill(data) : (data.calculations || null),
     });
   }
 
   async getRMBill(billId: string) {
-    const bill = await pmsRepository.getRMBill(billId);
+    const bill = await pmsRepository.findRMBill(billId);
     if (!bill) throw new ApiError(404, `RM Bill not found with ID: ${billId}`);
     return bill;
   }
 
   async updateRMBill(billId: string, data: any) {
-    const bill = await pmsRepository.getRMBill(billId);
+    const bill = await pmsRepository.findRMBill(billId);
     if (!bill) throw new ApiError(404, `RM Bill not found with ID: ${billId}`);
 
     const updateData: any = {};
@@ -427,15 +454,24 @@ export class PMSService {
     if (data.status !== undefined) updateData.status = data.status;
     if (data.remarks !== undefined) updateData.remarks = data.remarks;
     if (data.entries !== undefined) updateData.entries = data.entries;
-    if (data.calculations !== undefined) updateData.calculations = data.calculations;
+    if (data.billAmount !== undefined && data.total_amount === undefined && data.totalAmount === undefined) updateData.total_amount = toAmount(data.billAmount);
+    if (data.total_amount !== undefined || data.totalAmount !== undefined) updateData.total_amount = toAmount(updateData.total_amount);
+    if (data.billRemarks !== undefined && data.remarks === undefined) updateData.remarks = data.billRemarks;
+    const wasWrapped = !!(bill.calculations && (bill.calculations as any).__bill);
+    if (wasWrapped) {
+      // browser bill: merge the changed fields into the stored copy
+      updateData.calculations = wrapBill(data, bill.calculations);
+    } else if (data.calculations !== undefined) {
+      updateData.calculations = data.calculations;
+    }
 
-    return pmsRepository.updateRMBill(billId, updateData);
+    return pmsRepository.updateRMBill(bill.id, updateData);
   }
 
   async deleteRMBill(billId: string) {
-    const bill = await pmsRepository.getRMBill(billId);
+    const bill = await pmsRepository.findRMBill(billId);
     if (!bill) throw new ApiError(404, `RM Bill not found with ID: ${billId}`);
-    return pmsRepository.deleteRMBill(billId);
+    return pmsRepository.deleteRMBill(bill.id);
   }
 
   // --- Calculation State (Abstract, RA Planning, Final Comparative) ---
@@ -486,6 +522,28 @@ export class PMSService {
     });
   }
 
+  async updateDocument(docUid: string, data: any) {
+    const map: Record<string, string[]> = {
+      title: ['title'], doc_type: ['doc_type', 'docType'], project_name: ['project_name', 'projectName'],
+      agreement_no: ['agreement_no', 'agreementNo'], recipient: ['recipient'], ref_no: ['ref_no', 'refNo'],
+      remarks: ['remarks'], file_name: ['file_name', 'fileName'], file_url: ['file_url', 'fileUrl'],
+      file_size: ['file_size', 'fileSize'], file_type: ['file_type', 'fileType'],
+    };
+    const update: any = {};
+    for (const [col, names] of Object.entries(map)) {
+      const n = names.find((k) => data[k] !== undefined);
+      if (n) update[col] = data[n] === '' && col !== 'title' ? null : data[n];
+    }
+    if (data.date !== undefined) update.date = this.parseDate(data.date);
+    if (Object.keys(update).length === 0) throw new ApiError(400, 'Nothing to update');
+    try {
+      return await pmsRepository.updateDocument(docUid, update);
+    } catch (e: any) {
+      if (e?.code === 'P2025') throw new ApiError(404, `Document not found: ${docUid}`);
+      throw e;
+    }
+  }
+
   async deleteDocument(docId: string) {
     return pmsRepository.deleteDocument(docId);
   }
@@ -513,6 +571,11 @@ export class PMSService {
   }
 
   // --- Product IMF ---
+  async listProductIMF() {
+    const rows = await pmsRepository.listProductIMF();
+    return Object.fromEntries(rows.map((r: any) => [r.po_number, r.items]));
+  }
+
   async getProductIMF(poNumber: string) {
     const rec = await pmsRepository.getProductIMF(poNumber);
     return rec ? rec.items : [];

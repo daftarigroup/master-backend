@@ -42,13 +42,18 @@ export class ProjectController {
 
   // Design
   getDesign = asyncHandler(async (req: Request, res: Response) => {
+    // ?meta=1 -> { rows, updated_at } so the client can send the stamp back when saving
+    if (req.query.meta) {
+      res.json({ success: true, data: await pmsService.getDesignMeta(String(req.params.id)) });
+      return;
+    }
     const rows = await pmsService.getDesign(String(req.params.id));
     res.json({ success: true, data: rows });
   });
 
   upsertDesign = asyncHandler(async (req: Request, res: Response) => {
     const rows = Array.isArray(req.body) ? req.body : (req.body.rows || []);
-    const design = await pmsService.upsertDesign(String(req.params.id), rows);
+    const design = await pmsService.upsertDesign(String(req.params.id), rows, req.header('x-expected-updated-at'));
     res.json({ success: true, data: design, message: 'Design saved successfully' });
   });
 

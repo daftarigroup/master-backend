@@ -3,6 +3,7 @@ import { asyncHandler } from '../../../utils/asyncHandler';
 import { currentUserContext } from '../../../utils/currentUser';
 import { equipmentBillingService } from '../services/equipmentBilling.service';
 import { equipmentOnboardingService } from '../services/equipmentOnboarding.service';
+import { pmsService } from '../services/project.service';
 import { projectController } from '../controllers/project.controller';
 import { minorController } from '../controllers/minor.controller';
 import { executionController } from '../controllers/execution.controller';
@@ -11,10 +12,14 @@ import { documentController } from '../controllers/document.controller';
 import { indentController } from '../controllers/indent.controller';
 import { poController } from '../controllers/po.controller';
 import { contractVendorController } from '../controllers/contractVendor.controller';
+import multer from 'multer';
+import { fileController } from '../controllers/file.controller';
+import { MAX_FILE_BYTES } from '../services/pmsFile.service';
 import { validate } from '../../../middleware/validate.middleware';
 import { createProjectSchema, updateProjectSchema, createMinorSchema } from '../validators/project.validator';
 
 const router = Router();
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES, files: 1 } });
 
 // ==================== EQUIPMENT BILLING (hired machines: min monthly hours vs logged runtime hours) ====================
 router.get('/equipment-billing/contracts', asyncHandler(async (_req: Request, res: Response) => {
@@ -56,6 +61,7 @@ router.delete('/projects/:id', projectController.delete);
 // ==================== MINORS ====================
 router.get('/projects/:id/minors', minorController.list);
 router.post('/projects/:id/minors', validate(createMinorSchema), minorController.create);
+router.get('/minors/:minorId', minorController.get);
 router.patch('/minors/:minorId', minorController.update);
 router.delete('/minors/:minorId', minorController.delete);
 router.get('/minors/:minorId/schedule', minorController.getSchedule);
@@ -63,6 +69,11 @@ router.put('/minors/:minorId/schedule', minorController.upsertSchedule);
 
 // Everything entered under a project and its minors, for loading on another browser
 router.get('/projects/:id/field-data', projectController.getFieldData);
+
+// ==================== FILES (S3, compressed on upload) ====================
+router.post('/attachments', upload.single('file'), fileController.upload);
+router.get('/attachments/url', fileController.url);
+router.post('/attachments/urls', fileController.urls);
 
 // ==================== DESIGN ====================
 router.get('/projects/:id/design', projectController.getDesign);
@@ -117,12 +128,16 @@ router.get('/projects/:id/calc-state/:stateType', projectController.getCalcState
 router.put('/projects/:id/calc-state/:stateType', projectController.upsertCalcState);
 
 // ==================== PRODUCT IMF ====================
+router.get('/product-imf', asyncHandler(async (_req: Request, res: Response) => {
+  res.json({ success: true, data: await pmsService.listProductIMF() });
+}));
 router.get('/product-imf/:poNumber', projectController.getProductIMF);
 router.put('/product-imf/:poNumber', projectController.upsertProductIMF);
 
 // ==================== DOCUMENTS & EMAIL LOGS ====================
 router.get('/documents', documentController.listDocuments);
 router.post('/documents', documentController.createDocument);
+router.patch('/documents/:docId', documentController.updateDocument);
 router.delete('/documents/:docId', documentController.deleteDocument);
 
 router.get('/email-logs', documentController.listEmailLogs);

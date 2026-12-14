@@ -32,13 +32,28 @@ export class PMSRepository {
 
   async getFieldData(projectId: bigint) {
     const where = { project_id: projectId };
-    const [minors, designs, executions, actuals] = await Promise.all([
+    const project = await prisma.pMSProject.findUnique({ where: { id: projectId }, select: { serial_no: true } });
+    const byNo = { project_no: project?.serial_no || '__none__' };
+    const [minors, designs, executions, actuals, stageEntries, materialRequirements, rmBills,
+      finalizeConsultant, drawingUpload, finalApproval, drawings, schedules] = await Promise.all([
       prisma.pMSProjectMinor.findMany({ where, orderBy: { created_at: 'asc' } }),
       prisma.pMSProjectDesign.findMany({ where }),
       prisma.pMSProjectExecution.findMany({ where, orderBy: { id: 'asc' } }),
       prisma.pMSProjectActual.findMany({ where, orderBy: { id: 'asc' } }),
+      prisma.pMSStageEntry.findMany({ where, orderBy: { created_at: 'asc' } }),
+      prisma.pMSMaterialRequirement.findMany({ where, orderBy: { id: 'asc' } }),
+      prisma.pMSRMBill.findMany({ where, orderBy: { id: 'asc' } }),
+      prisma.pMSFinalizeConsultant.findUnique({ where: byNo }),
+      prisma.pMSDrawingUpload.findUnique({ where: byNo }),
+      prisma.pMSFinalApproval.findUnique({ where: byNo }),
+      prisma.pMSDrawing.findUnique({ where: byNo }),
+      prisma.pMSSchedule.findMany({ where: { minor: { project_id: projectId } } }),
     ]);
-    return { minors, designs, executions, actuals };
+    return {
+      minors, designs, executions, actuals,
+      stage_entries: stageEntries, material_requirements: materialRequirements, rm_bills: rmBills,
+      finalize_consultant: finalizeConsultant, drawing_upload: drawingUpload, final_approval: finalApproval, drawings, schedules,
+    };
   }
 
   // --- Project CRUD ---
@@ -174,6 +189,16 @@ export class PMSRepository {
     return prisma.pMSProjectDesign.findUnique({
       where: { project_no: owner.serial_no },
     });
+  }
+
+  /** Compare-and-swap save: only writes if the row still has `expected` as updated_at. Returns null on conflict. */
+  async upsertDesignIfFresh(project: any, rows: any, expected: Date) {
+    const res = await prisma.pMSProjectDesign.updateMany({
+      where: { project_no: project.serial_no, updated_at: expected },
+      data: { rows },
+    });
+    if (res.count === 0) return null;
+    return prisma.pMSProjectDesign.findUnique({ where: { project_no: project.serial_no } });
   }
 
   async upsertDesign(project: any, rows: any) {
@@ -395,6 +420,12 @@ export class PMSRepository {
     });
   }
 
+  async upsertScheduleIfFresh(minorId: string, data: any, expected: Date) {
+    const res = await prisma.pMSSchedule.updateMany({ where: { minor_id: minorId, updated_at: expected }, data });
+    if (res.count === 0) return null;
+    return prisma.pMSSchedule.findUnique({ where: { minor_id: minorId } });
+  }
+
   async upsertSchedule(minorId: string, data: any) {
     return prisma.pMSSchedule.upsert({
       where: { minor_id: minorId },
@@ -421,6 +452,19 @@ export class PMSRepository {
     return prisma.pMSRMBill.create({
       data,
     });
+  }
+
+  /** Finds a bill by the browser's own id (kept inside calculations.__bill.id) or by the numeric server id. */
+  async findRMBill(idOrUid: string | number | bigint) {
+    const key = String(idOrUid);
+    const byUid = await prisma.pMSRMBill.findFirst({ where: { calculations: { path: ['__bill', 'id'], equals: key } }, include: { project: true } });
+    if (byUid) return byUid;
+    if (/^\d+$/.test(key)) return prisma.pMSRMBill.findUnique({ where: { id: BigInt(key) }, include: { project: true } });
+    return null;
+  }
+
+  async listProductIMF() {
+    return prisma.pMSProductIMF.findMany();
   }
 
   async getRMBill(billId: string | number | bigint) {
@@ -498,6 +542,10 @@ export class PMSRepository {
     return prisma.pMSDocument.create({
       data,
     });
+  }
+
+  async updateDocument(docUid: string, data: any) {
+    return prisma.pMSDocument.update({ where: { document_uid: docUid }, data });
   }
 
   async deleteDocument(docId: string | number | bigint) {

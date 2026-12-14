@@ -13,6 +13,10 @@ export class MinorController {
     res.status(201).json({ success: true, data: minor, message: 'Minor created successfully' });
   });
 
+  get = asyncHandler(async (req: Request, res: Response) => {
+    res.json({ success: true, data: await pmsService.getMinor(String(req.params.minorId)) });
+  });
+
   update = asyncHandler(async (req: Request, res: Response) => {
     const minor = await pmsService.updateMinor(String(req.params.minorId), req.body);
     res.json({ success: true, data: minor, message: 'Minor updated successfully' });
@@ -29,7 +33,7 @@ export class MinorController {
   });
 
   upsertSchedule = asyncHandler(async (req: Request, res: Response) => {
-    const schedule = await pmsService.upsertSchedule(String(req.params.minorId), req.body);
+    const schedule = await pmsService.upsertSchedule(String(req.params.minorId), req.body, req.header('x-expected-updated-at'));
     res.json({ success: true, data: schedule, message: 'Schedule updated successfully' });
   });
 }
