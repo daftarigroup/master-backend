@@ -150,6 +150,13 @@ export async function getNextPoRevision(
   return `${basePo}-${String(nextRevision).padStart(2, '0')}`;
 }
 
+/** "26-27/51-02" -> "26-27/51" */
+function getBasePoNumber(poNumber: string): string {
+  const parts = poNumber.split('/');
+  if (parts.length < 2) return poNumber.split('-')[0] || poNumber;
+  return `${parts[0]}/${parts[1].split('-')[0]}`;
+}
+
 export interface CreatePOPayload {
   mode?: 'create' | 'revise';
   poNumber?: string;
@@ -175,6 +182,69 @@ export class POCreationService {
     return poCreationQueue.enqueue(async () => {
       return this.executeCreation(payload);
     });
+  }
+
+  /**
+   * After a PO revision, point every indent of the PO family (base PO and all its
+   * earlier revisions) to the new revision and copy the revised commercial values.
+   * Rate is stored net of discount and ex-tax with with_tax_or_not4 = 'No', which is
+   * how Get Lift derives the per-unit amount (rate x (1 + tax%)) — same as the PO line.
+   */
+  private async syncIndentsFromRevision(
+    tx: Prisma.TransactionClient,
+    clientPoNumber: string,
+    finalPoNumber: string,
+    rows: any[],
+    deliveryDate?: string | Date
+  ) {
+    const basePo = getBasePoNumber(clientPoNumber);
+    const familyRows = await tx.poMaster.findMany({
+      where: { po_number: { startsWith: basePo } },
+      select: { po_number: true },
+      distinct: ['po_number'],
+    });
+    const family = new Set<string>([clientPoNumber]);
+    for (const r of familyRows) {
+      const n = (r.po_number || '').trim();
+      if (n === basePo || n.startsWith(basePo + '-')) family.add(n);
+    }
+
+    const deliveryDateObj = deliveryDate ? new Date(deliveryDate) : null;
+    const validDelivery = deliveryDateObj && !isNaN(deliveryDateObj.getTime()) ? deliveryDateObj : null;
+    const toNum = (v: any) => {
+      const n = parseFloat(String(v ?? '').replace(/[^0-9.-]/g, ''));
+      return isNaN(n) ? 0 : n;
+    };
+
+    for (const row of rows) {
+      const indentNumber = String(row.internal_code || '').trim();
+      const product = String(row.product || '').trim();
+      if (!indentNumber || !product) continue;
+
+      const qty = toNum(row.quantity);
+      const rate = toNum(row.rate);
+      const discount = toNum(row.discount);
+      const gst = toNum(row.gst);
+      const netRate = Math.round(rate * (1 - discount / 100) * 10000) / 10000;
+
+      await tx.indent.updateMany({
+        where: {
+          indent_number: indentNumber,
+          product_name: product,
+          po_number: { in: Array.from(family) },
+          ...(row.firm_id != null && row.firm_id !== '' ? { firm_id: Number(row.firm_id) } : {}),
+        },
+        data: {
+          po_number: finalPoNumber,
+          approved_quantity: String(qty),
+          approved_rate: String(netRate),
+          tax_value4: String(gst),
+          with_tax_or_not4: 'No',
+          ...(row.party_name ? { approved_vendor_name: String(row.party_name) } : {}),
+          ...(validDelivery ? { delivery_date: validDelivery } : {}),
+        },
+      });
+    }
   }
 
   private async executeCreation(payload: CreatePOPayload) {
@@ -267,6 +337,13 @@ export class POCreationService {
             },
           });
         }
+      }
+
+      // 4b. Revision: carry the revised values onto the linked indents, because
+      // Get Lift / Store In / payments read rate, qty, tax and vendor from the indent
+      // (not from po_master). Without this they keep showing the old PO's numbers.
+      if (mode === 'revise') {
+        await this.syncIndentsFromRevision(tx, clientPoNumber, finalPoNumber, payload.rows, payload.deliveryDate);
       }
 
       // 5. Invalidate caches and recalculate KPIs

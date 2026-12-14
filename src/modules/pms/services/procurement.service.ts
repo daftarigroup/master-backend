@@ -99,6 +99,7 @@ function toPODTO(po: POWithItems) {
     ...po,
     sub_total: num(po.sub_total),
     gst_amount: num(po.gst_amount),
+    freight_charges: num((po as any).freight_charges),
     grand_total: num(po.grand_total),
     items,
     line_items: items,
@@ -561,6 +562,7 @@ export class PMSProcurementService {
             sub_contractor_email: data.sub_contractor_email || null,
             sub_total: Number(data.sub_total) || 0,
             gst_amount: Number(data.gst_amount) || 0,
+            freight_charges: Math.max(Number(data.freight_charges) || 0, 0),
             grand_total: Number(data.grand_total) || 0,
             terms: Array.isArray(data.terms) ? data.terms : [],
             remarks: data.remarks || null,
@@ -615,6 +617,18 @@ export class PMSProcurementService {
             }
           }
         }
+        // Revision ("<base>-NN"): indent items of the earlier revisions now belong to this one
+        const revMatch = po.po_number.match(/^(.*\/\d+)-(\d+)$/);
+        if (revMatch) {
+          const basePo = revMatch[1];
+          const family = await tx.pMSPO.findMany({ where: { po_number: { startsWith: basePo } }, select: { po_number: true } });
+          const earlier = family
+            .map((r) => r.po_number)
+            .filter((n) => n !== po.po_number && (n === basePo || new RegExp(`^${basePo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d+$`).test(n)));
+          if (earlier.length) {
+            await tx.pMSIndentItem.updateMany({ where: { po_number: { in: earlier } }, data: { po_number: po.po_number } });
+          }
+        }
         return toPODTO(po);
       });
     } catch (err) {
@@ -660,6 +674,7 @@ export class PMSProcurementService {
           sub_contractor_email: s(data.sub_contractor_email),
           sub_total: Number(data.sub_total) || 0,
           gst_amount: Number(data.gst_amount) || 0,
+          freight_charges: Math.max(Number(data.freight_charges) || 0, 0),
           grand_total: Number(data.grand_total) || 0,
           terms: Array.isArray(data.terms) ? data.terms : [],
           remarks: s(data.remarks),
