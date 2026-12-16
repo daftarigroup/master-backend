@@ -4315,6 +4315,7 @@ model PMSIndentItem {
 model PMSIndentVendor {
   id            Int       @id @default(autoincrement())
   indent_id     Int
+  item_id       Int? // indent item this quote is for; null on older indent-wide quotes
   vendor_name   String    @db.Text
   rate          Decimal   @db.Decimal(15, 2)
   gst_percent   Decimal   @db.Decimal(5, 2)

@@ -70,6 +70,8 @@ function toIndentDTO(ind: IndentWithRelations) {
     po_number: ind.pos[0]?.po_number ?? null,
     items: ind.items.map((it) => ({
       ...it,
+      // the item's own quotes; older indents only have indent-wide ones
+      vendors: (ind.vendors.some((v) => v.item_id === it.id) ? ind.vendors.filter((v) => v.item_id === it.id) : ind.vendors.filter((v) => v.item_id === null)).map(toVendorDTO),
       quantity: num(it.quantity),
       approved_quantity: num(it.approved_quantity),
       approved_rate: num(it.approved_rate),
@@ -203,10 +205,10 @@ export class PMSProcurementService {
   }
 
   async createIndent(data: any) {
-    const { project_id, indenter_name, priority, indent_date, products = [], equipments = [] } = data;
+    const { project_id, indenter_name, priority, indent_date, products = [], equipments = [], subcontractors = [] } = data;
     if (!project_id) throw new ApiError(400, 'project_id is required');
     if (!indenter_name) throw new ApiError(400, 'indenter_name is required');
-    if (products.length + equipments.length === 0) throw new ApiError(400, 'At least one product or equipment is required');
+    if (products.length + equipments.length + subcontractors.length === 0) throw new ApiError(400, 'At least one product, equipment or sub contractor item is required');
 
     const project = await prisma.pMSProject.findUnique({ where: { id: BigInt(project_id) } });
     if (!project) throw new ApiError(404, `Project not found: ${project_id}`);
@@ -223,6 +225,24 @@ export class PMSProcurementService {
       attachment_url: p.attachment_url ?? null,
       specifications: p.specifications ?? null,
     }));
+
+    // Same pipeline as products (ends in a PO). The unit column carries the number of workers.
+    const subContractItems = subcontractors.map((s: any, i: number) => {
+      if (!String(s?.work_name || '').trim()) throw new ApiError(400, `Sub Contractor #${i + 1}: work_name is required`);
+      if (!(Number(s.workers) > 0)) throw new ApiError(400, `Sub Contractor #${i + 1}: number of workers is required`);
+      return {
+        indent_type: 'SubContractor',
+        group_head: 'Sub Contractor',
+        product_name: String(s.work_name).trim(),
+        quantity: s.quantity ?? 0,
+        current_stock_qty: 0,
+        uom: `${Number(s.workers)} Workers`,
+        area_of_use: '',
+        expected_requirement_date: parseDate(s.expected_requirement_date) ?? new Date(),
+        attachment_url: s.attachment_url ?? null,
+        specifications: s.specifications ?? null,
+      };
+    });
 
     // Owned equipment can point at an asset that already exists in the fleet; it then skips the vendor / approval stages
     const machineIds = equipments.map((e: any) => (e.type === 'Owned' && e.machine_id ? String(e.machine_id) : null)).filter(Boolean) as string[];
@@ -259,7 +279,7 @@ export class PMSProcurementService {
           priority: priority || 'Normal',
           indent_date: parseDate(indent_date) ?? new Date(),
           stage: 'Pending',
-          items: { create: [...productItems, ...equipmentItems] },
+          items: { create: [...productItems, ...subContractItems, ...equipmentItems] },
         },
       });
       return this.getIndentDTO(tx, indent.id);
@@ -327,20 +347,22 @@ export class PMSProcurementService {
 
     return prisma.$transaction(async (tx) => {
       await this.loadIndent(tx, id, ['IndentApproved', 'VendorRated'], 'Vendor Rate Update');
-      if (rateItemId !== null && minHours !== null) {
+      if (rateItemId !== null) {
         const target = await tx.pMSIndentItem.findFirst({ where: { id: rateItemId, indent_id: id } });
         if (!target) throw new ApiError(400, `Item ${data.item_id} is not part of this indent`);
-        if (target.indent_type === 'Equipment') {
+        if (target.approval_status) throw new ApiError(409, `Item "${target.product_name}" already has a decision (${target.approval_status})`);
+        if (minHours !== null && target.indent_type === 'Equipment') {
           await tx.pMSIndentItem.update({ where: { id: rateItemId }, data: { min_monthly_hours: minHours } });
         }
       }
-      await tx.pMSIndentVendor.deleteMany({ where: { indent_id: id } });
+      await tx.pMSIndentVendor.deleteMany({ where: { indent_id: id, ...(rateItemId !== null ? { item_id: rateItemId } : {}) } });
       // Enquiry numbers are generated here (ENQ-0001, ENQ-0002, ...); a quote that already has one keeps it
       const used = await tx.pMSIndentVendor.findMany({ where: { enquiry_no: { startsWith: 'ENQ-' } }, select: { enquiry_no: true } });
       let nextEnq = used.reduce((m, r) => Math.max(m, parseInt(String(r.enquiry_no).slice(4), 10) || 0), 0);
       await tx.pMSIndentVendor.createMany({
         data: vendors.map((v: any) => ({
           indent_id: id,
+          item_id: rateItemId,
           vendor_name: String(v.vendor_name).trim(),
           rate: Number(v.rate), // quoted rate per unit
           gst_percent: Number(v.gst_percent) || 0,
@@ -356,10 +378,14 @@ export class PMSProcurementService {
           make: v.make || null,
         })),
       });
+      // The indent moves on only when every open item has its own quote
+      const open = await tx.pMSIndentItem.findMany({ where: { indent_id: id, indent_status: 'Approved', approval_status: null }, select: { id: true } });
+      const quoted = await tx.pMSIndentVendor.findMany({ where: { indent_id: id }, select: { item_id: true } });
+      const allQuoted = rateItemId === null || open.every((it) => quoted.some((q) => q.item_id === it.id));
       await tx.pMSIndent.update({
         where: { id },
         data: {
-          stage: 'VendorRated',
+          stage: allQuoted ? 'VendorRated' : 'IndentApproved',
           vendor_rated_at: new Date(),
           selected_vendor_id: null,
           vendor_type: data.vendor_type || null,
@@ -433,7 +459,7 @@ export class PMSProcurementService {
     if (approved && !(Number(data.approved_rate) > 0)) throw new ApiError(400, 'approved_rate must be greater than 0');
 
     return prisma.$transaction(async (tx) => {
-      const indent = await this.loadIndent(tx, id, ['VendorRated'], 'Approval');
+      const indent = await this.loadIndent(tx, id, ['IndentApproved', 'VendorRated'], 'Approval');
       const selected = indent.vendors.find((v) => v.id === vendorId);
       if (approved && !selected) throw new ApiError(400, `Vendor ${vendorId} is not one of the quotes on indent ${indent.indent_number}`);
 
@@ -442,6 +468,8 @@ export class PMSProcurementService {
       const target = itemId !== null ? items.find((i) => i.id === itemId) : null;
       if (itemId !== null && !target) throw new ApiError(400, `Item ${data.item_id} is not part of indent ${indent.indent_number}`);
       if (target?.approval_status) throw new ApiError(409, `Item "${target.product_name}" already has a decision (${target.approval_status})`);
+
+      if (approved && selected!.item_id !== null && selected!.item_id !== itemId) throw new ApiError(400, 'This quote belongs to a different item');
 
       const now = new Date();
       const actor = actorOf(data, user);
@@ -518,16 +546,28 @@ export class PMSProcurementService {
         const indentId = data.indent_id ? parseId(data.indent_id, 'indent_id') : null;
         const isWO = data.doc_type === 'WO';
         // A work order can be raised while the indent's other (product) items are still in vendor / approval stages
-        const indent = indentId
-          ? await this.loadIndent(tx, indentId, isWO ? ['IndentApproved', 'VendorRated', 'ManagementApproved', 'POCreated'] : ['ManagementApproved', 'POCreated'], isWO ? 'Create Work Order' : 'Create PO')
-          : null;
+        const itemIds: number[] = lineItems.map((it: any) => Number(it.indent_item_id)).filter((n: number) => Number.isInteger(n) && n > 0);
+        const poItems = itemIds.length ? await tx.pMSIndentItem.findMany({ where: { id: { in: itemIds } } }) : [];
+        const indentIds = [...new Set([...(indentId ? [indentId] : []), ...poItems.map((it) => it.indent_id)])];
+        const indents: Awaited<ReturnType<PMSProcurementService['loadIndent']>>[] = [];
+        for (const i of indentIds) {
+          const loaded = await this.loadIndent(tx, i, ['IndentApproved', 'VendorRated', 'ManagementApproved', 'POCreated'], isWO ? 'Create Work Order' : 'Create PO');
+          // before the whole indent is through approval, only individually approved items may be ordered
+          if (!isWO && ['IndentApproved', 'VendorRated'].includes(loaded.stage) && !poItems.some((it) => it.indent_id === i && it.approval_status === 'Approved')) {
+            throw new ApiError(409, `Indent ${loaded.indent_number} has no approved item in this PO`);
+          }
+          indents.push(loaded);
+        }
+        if (new Set(indents.map((i) => String(i.project_id))).size > 1) throw new ApiError(400, 'One PO cannot cover indents of different projects');
+        if (!isWO && poItems.some((it) => it.approval_status && it.approval_status !== 'Approved')) throw new ApiError(409, 'PO has an item that is not approved');
+        const indent = indents.find((i) => i.id === indentId) ?? indents[0] ?? null;
 
         const projectId = indent ? indent.project_id : data.project_id ? BigInt(data.project_id) : null;
         if (!projectId) throw new ApiError(400, 'project_id is required when the PO has no indent');
         const project = await tx.pMSProject.findUnique({ where: { id: projectId } });
         if (!project) throw new ApiError(404, `Project not found: ${projectId}`);
 
-        const indentNumber = indent?.indent_number ?? String(data.indent_number || '');
+        const indentNumber = indents.length ? indents.map((i) => i.indent_number).join(', ') : String(data.indent_number || '');
 
         const po = await tx.pMSPO.create({
           data: {
@@ -592,18 +632,19 @@ export class PMSProcurementService {
           include: { items: { orderBy: { id: 'asc' } } },
         });
 
-        if (indent) {
+        for (const ind of indents) {
           // Mark the indent items this PO covers; the indent is only "POCreated" once every approved item has a PO
-          const itemIds = lineItems.map((it: any) => Number(it.indent_item_id)).filter((n: number) => Number.isInteger(n) && n > 0);
           await tx.pMSIndentItem.updateMany({
-            where: { indent_id: indent.id, approval_status: 'Approved', po_number: null, ...(itemIds.length ? { id: { in: itemIds } } : {}) },
+            where: { indent_id: ind.id, approval_status: 'Approved', po_number: null, ...(itemIds.length ? { id: { in: itemIds } } : {}) },
             data: { po_number: po.po_number },
           });
-          const waiting = await tx.pMSIndentItem.count({ where: { indent_id: indent.id, approval_status: 'Approved', po_number: null } });
-          const undecided = await tx.pMSIndentItem.count({ where: { indent_id: indent.id, indent_status: 'Approved', approval_status: null } });
-          if (waiting === 0 && undecided === 0) await tx.pMSIndent.update({ where: { id: indent.id }, data: { stage: 'POCreated', po_required: false } });
-          else if (indent.stage === 'ManagementApproved') await tx.pMSIndent.update({ where: { id: indent.id }, data: { po_required: true } });
+          const waiting = await tx.pMSIndentItem.count({ where: { indent_id: ind.id, approval_status: 'Approved', po_number: null } });
+          const undecided = await tx.pMSIndentItem.count({ where: { indent_id: ind.id, indent_status: 'Approved', approval_status: null } });
+          if (waiting === 0 && undecided === 0) await tx.pMSIndent.update({ where: { id: ind.id }, data: { stage: 'POCreated', po_required: false } });
+          else if (ind.stage === 'ManagementApproved') await tx.pMSIndent.update({ where: { id: ind.id }, data: { po_required: true } });
+        }
 
+        if (indent) {
           // Work order: put the chosen fleet assets on this project
           if (isWO) {
             const linked = await tx.pMSIndentItem.findMany({ where: { po_number: po.po_number, machine_id: { not: null } } });

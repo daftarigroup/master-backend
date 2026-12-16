@@ -416,7 +416,7 @@ export class PMSService {
   }
 
   async createRMBill(projectId: string, data: any) {
-    const project = await pmsRepository.findProjectByIdOrSerial(projectId);
+    const project = await pmsRepository.findDataOwner(projectId);
     if (!project) throw new ApiError(404, `Project not found with identifier: ${projectId}`);
 
     return pmsRepository.createRMBill({
