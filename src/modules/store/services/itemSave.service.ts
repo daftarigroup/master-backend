@@ -5,9 +5,10 @@ import { StockService } from './stock.service';
 
 // Master Registry item save (add and edit), one transaction.
 // - The master list on screen is one row per NAME across projects, so an edit applies to every selected project.
-// - A Store item is project + group head + name: an existing one is updated, never inserted again.
+// - The master shows ONE group head per name, so on edit every copy of the name in a project (whatever group head it carries)
+//   is brought to the edited group head, and so are that project's transaction rows and inventory. Otherwise a stray copy
+//   under another group head keeps showing its old group head in Inventory / Indent / Issue.
 // - Existing copies are not merged or deleted, and an item never moves to another project.
-// - A rename / group head change is carried to that project's own transaction rows only.
 type Db = Prisma.TransactionClient;
 
 export interface ItemSaveInput {
@@ -88,7 +89,7 @@ export class ItemSaveService {
     const nameChanged = !!base && norm(oldName) !== norm(itemName);
     const ghChanged = !!base && oldGh !== norm(input.groupHead);
     const uomChanged = !!base && norm(base.uom?.name) !== norm(input.uom);
-    const textChanged = !!base && (oldName !== itemName || ghChanged);
+    let textChanged = !!base && (oldName !== itemName || ghChanged);
 
     // the record being edited is always part of its own project's update
     const firmIds: Array<bigint | null> = [...new Set([...input.firmIds, ...(base ? [base.firm_id] : [])])];
@@ -97,7 +98,10 @@ export class ItemSaveService {
     const result = { created: 0, updated: 0, skipped: 0 };
     for (const firmId of firmIds) {
       const items = await db.item.findMany({ where: { firm_id: firmId }, include });
-      const matches = base ? items.filter((i) => norm(i.item_name) === norm(oldName) && norm(i.group_head?.name) === oldGh) : [];
+      // every copy of the name in this project, any group head (the master edits them as one item)
+      const matches = base ? items.filter((i) => norm(i.item_name) === norm(oldName)) : [];
+      const ghDiffers = matches.some((m) => norm(m.group_head?.name) !== norm(input.groupHead));
+      const uomDiffers = matches.some((m) => norm(m.uom?.name) !== norm(input.uom));
       const target = items.filter((i) => norm(i.item_name) === norm(itemName) && norm(i.group_head?.name) === norm(input.groupHead));
 
       if (matches.length > 0) {
@@ -110,12 +114,13 @@ export class ItemSaveService {
           third_party_pay_condition: input.thirdPartyPayCondition,
         };
         // untouched group head / UOM links stay exactly as they are
-        if (ghChanged) data.group_head_id = await lookupId(db, 'group_head', input.groupHead, firmId);
-        if (uomChanged) data.uom_id = await lookupId(db, 'uom', input.uom, firmId);
+        if (ghChanged || ghDiffers) data.group_head_id = await lookupId(db, 'group_head', input.groupHead, firmId);
+        if (uomChanged || uomDiffers) data.uom_id = await lookupId(db, 'uom', input.uom, firmId);
         const ids = matches.map((m) => m.id);
         await db.item.updateMany({ where: { id: { in: ids } }, data });
         result.updated += ids.length;
-        if (textChanged && firmId !== null) await renameRows(db, firmId, ids, oldName, itemName, input.groupHead.trim() || null);
+        if (ghDiffers) textChanged = true;
+        if ((textChanged || ghDiffers) && firmId !== null) await renameRows(db, firmId, ids, oldName, itemName, input.groupHead.trim() || null);
       } else if (target.length > 0 || (base && items.some((i) => norm(i.item_name) === norm(oldName) || norm(i.item_name) === norm(itemName)))) {
         // already there (on edit: also under another group head, which may be a different item on purpose)
         result.skipped += 1;
