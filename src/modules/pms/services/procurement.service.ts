@@ -229,14 +229,14 @@ export class PMSProcurementService {
     // Same pipeline as products (ends in a PO). The unit column carries the number of workers.
     const subContractItems = subcontractors.map((s: any, i: number) => {
       if (!String(s?.work_name || '').trim()) throw new ApiError(400, `Sub Contractor #${i + 1}: work_name is required`);
-      if (!(Number(s.workers) > 0)) throw new ApiError(400, `Sub Contractor #${i + 1}: number of workers is required`);
+      if (!s.uom && !(Number(s.workers) > 0)) throw new ApiError(400, `Sub Contractor #${i + 1}: unit (or number of workers) is required`);
       return {
         indent_type: 'SubContractor',
         group_head: 'Sub Contractor',
         product_name: String(s.work_name).trim(),
         quantity: s.quantity ?? 0,
         current_stock_qty: 0,
-        uom: `${Number(s.workers)} Workers`,
+        uom: s.uom ? String(s.uom) : `${Number(s.workers)} Workers`,
         area_of_use: '',
         expected_requirement_date: parseDate(s.expected_requirement_date) ?? new Date(),
         attachment_url: s.attachment_url ?? null,
