@@ -635,7 +635,11 @@ export class PMSProcurementService {
         for (const ind of indents) {
           // Mark the indent items this PO covers; the indent is only "POCreated" once every approved item has a PO
           await tx.pMSIndentItem.updateMany({
-            where: { indent_id: ind.id, approval_status: 'Approved', po_number: null, ...(itemIds.length ? { id: { in: itemIds } } : {}) },
+            // A work order covers exactly the items on it, even if they have no rate approval yet (own-fleet / not-yet-approved equipment);
+            // a PO only covers items already approved
+            where: isWO && itemIds.length
+              ? { indent_id: ind.id, indent_status: 'Approved', po_number: null, id: { in: itemIds } }
+              : { indent_id: ind.id, approval_status: 'Approved', po_number: null, ...(itemIds.length ? { id: { in: itemIds } } : {}) },
             data: { po_number: po.po_number },
           });
           const waiting = await tx.pMSIndentItem.count({ where: { indent_id: ind.id, approval_status: 'Approved', po_number: null } });
