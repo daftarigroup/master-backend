@@ -311,6 +311,17 @@ export class PMSProcurementService {
           data: { approval_status: 'Approved', approved_vendor_name: OWN_FLEET, approved_rate: 0 },
         });
       }
+      // Rented equipment with qty > 1 is split into one line per unit, so each unit can get its own vendor, rate and PO
+      const toSplit = await tx.pMSIndentItem.findMany({
+        where: { indent_id: id, indent_type: 'Equipment', indent_status: 'Approved', machine_id: null, quantity: { gt: 1 } },
+      });
+      for (const it of toSplit) {
+        const units = Math.floor(Number(it.quantity));
+        if (units < 2) continue;
+        const { id: _omit, quantity: _q, ...rest } = it as any;
+        await tx.pMSIndentItem.update({ where: { id: it.id }, data: { quantity: 1 } });
+        await tx.pMSIndentItem.createMany({ data: Array.from({ length: units - 1 }, () => ({ ...rest, quantity: 1 })) });
+      }
       // An approved item moves ahead right away; items still awaiting a decision stay in the Indent Approval list
       const left = await tx.pMSIndentItem.count({ where: { indent_id: id, indent_status: null } });
       const anyApproved = (await tx.pMSIndentItem.count({ where: { indent_id: id, indent_status: 'Approved' } })) > 0;
