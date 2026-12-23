@@ -244,8 +244,11 @@ export class PMSProcurementService {
       };
     });
 
-    // Owned equipment can point at an asset that already exists in the fleet; it then skips the vendor / approval stages
-    const machineIds = equipments.map((e: any) => (e.type === 'Owned' && e.machine_id ? String(e.machine_id) : null)).filter(Boolean) as string[];
+    // Either kind of equipment line can point at an asset that already exists in the fleet. An OWNED asset needs no vendor
+    // quote and skips straight to the Work Order queue; a RENTED asset (a vehicle already on site whose hire was never put on
+    // a Work Order) still goes through the vendor / rate stage, because that is where the hire rate and the minimum monthly
+    // hours are captured and equipment billing cannot price the hire without them.
+    const machineIds = equipments.map((e: any) => (e.machine_id ? String(e.machine_id) : null)).filter(Boolean) as string[];
     if (machineIds.length) {
       if (new Set(machineIds).size !== machineIds.length) throw new ApiError(400, 'The same asset is selected twice');
       await this.assertAssetsFree(prisma, machineIds);
@@ -253,10 +256,10 @@ export class PMSProcurementService {
 
     const equipmentItems = equipments.map((e: any) => ({
       indent_type: 'Equipment',
-      machine_id: e.type === 'Owned' && e.machine_id ? String(e.machine_id) : null,
+      machine_id: e.machine_id ? String(e.machine_id) : null,
       group_head: e.group_head,
       product_name: e.equipment_name,
-      quantity: e.type === 'Owned' && e.machine_id ? 1 : Number(e.quantity) > 0 ? Number(e.quantity) : 1,
+      quantity: e.machine_id ? 1 : Number(e.quantity) > 0 ? Number(e.quantity) : 1,
       current_stock_qty: 0,
       uom: 'Nos',
       area_of_use: e.area_of_use,
@@ -304,12 +307,28 @@ export class PMSProcurementService {
         where: { indent_id: id, indent_status: null, ...(itemId !== null ? { id: itemId } : {}) },
         data: { indent_status: status, ...(status === 'Rejected' ? { approval_status: 'Rejected' } : {}) },
       });
-      // Owned equipment that already exists in the fleet needs no vendor quote: it goes straight to the Work Order queue
+      // An OWNED asset that already exists in the fleet needs no vendor quote: it goes straight to the Work Order queue at a
+      // zero rate. A RENTED asset is deliberately NOT fast-tracked — it is paid for, so it must pass the vendor / rate stage
+      // where the hire rate and minimum monthly hours are entered; without those equipment billing has nothing to price with.
       if (status === 'Approved') {
-        await tx.pMSIndentItem.updateMany({
+        const linkedOwned = await tx.pMSIndentItem.findMany({
           where: { indent_id: id, indent_status: 'Approved', approval_status: null, machine_id: { not: null }, indent_type: 'Equipment' },
-          data: { approval_status: 'Approved', approved_vendor_name: OWN_FLEET, approved_rate: 0 },
+          select: { id: true, machine_id: true },
         });
+        if (linkedOwned.length) {
+          const owned = await tx.machine.findMany({
+            where: { id: { in: linkedOwned.map((i) => i.machine_id!) }, ownershipType: 'OWNED' },
+            select: { id: true },
+          });
+          const ownedIds = new Set(owned.map((m) => m.id));
+          const fastTrack = linkedOwned.filter((i) => ownedIds.has(i.machine_id!)).map((i) => i.id);
+          if (fastTrack.length) {
+            await tx.pMSIndentItem.updateMany({
+              where: { id: { in: fastTrack } },
+              data: { approval_status: 'Approved', approved_vendor_name: OWN_FLEET, approved_rate: 0 },
+            });
+          }
+        }
       }
       // Rented equipment with qty > 1 is split into one line per unit, so each unit can get its own vendor, rate and PO
       const toSplit = await tx.pMSIndentItem.findMany({

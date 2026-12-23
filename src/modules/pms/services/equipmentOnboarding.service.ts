@@ -4,7 +4,11 @@ import { machineService } from '../../maintenance/services/machine.service';
 import { EQUIPMENT_TYPE_VALUES } from '../../fleet/lib/equipment';
 
 // Equipment ordered on a PMS PO waits here until it arrives on site and is added to the Equipment Master.
-// The link back to the PO line is kept in the machine's specifications, so no schema change is needed.
+// Onboarding writes the link BOTH ways: `pms_indent_item.machine_id` (the real link, which equipment billing reads) and the
+// machine's specifications (readable on the asset itself). Writing only the specifications used to leave `machine_id` null, and
+// equipment billing filters on `machine_id`, so onboarded equipment never reached billing.
+// A line ordered in quantity > 1 is peeled one unit at a time: each onboarded unit gets its own indent item row carrying its own
+// machine_id, because a single column cannot hold several machines. The original row keeps the units still to come.
 const ITEM_KEY = 'PMS Indent Item';
 
 class EquipmentOnboardingService {
@@ -14,18 +18,24 @@ class EquipmentOnboardingService {
       include: { indent: { include: { pos: true } } },
       orderBy: { id: 'desc' },
     });
-    const machines = await prisma.machine.findMany({ select: { specifications: true } });
-    const done = new Map<number, number>();
-    for (const m of machines) {
-      const id = Number((m.specifications as any)?.[ITEM_KEY]);
-      if (id) done.set(id, (done.get(id) ?? 0) + 1);
-    }
+    // An onboarded unit is counted once even though the link is written twice: collect machine ids per item from the
+    // specifications and from machine_id, then count distinct machines.
+    const machines = await prisma.machine.findMany({ select: { id: true, specifications: true } });
+    const done = new Map<number, Set<string>>();
+    const mark = (itemId: number, machineId: string) => {
+      if (!itemId) return;
+      const set = done.get(itemId) ?? new Set<string>();
+      set.add(machineId);
+      done.set(itemId, set);
+    };
+    for (const m of machines) mark(Number((m.specifications as any)?.[ITEM_KEY]), m.id);
+    for (const it of items) if (it.machine_id) mark(it.id, it.machine_id);
 
     return items.flatMap((it) => {
       const po = it.indent.pos.find((p) => p.po_number === it.po_number);
       if (po?.status === 'Cancelled') return [];
       const quantity = Math.max(1, Math.round(Number(it.quantity)));
-      const onboarded = (done.get(it.id) ?? 0) + (it.machine_id ? 1 : 0); // an asset picked from the fleet is already onboarded
+      const onboarded = done.get(it.id)?.size ?? 0; // an asset picked from the fleet, or already onboarded, counts here
       return [{
         indent_item_id: it.id,
         equipment_name: it.product_name,
@@ -62,7 +72,7 @@ class EquipmentOnboardingService {
     if (!['KM', 'HOURS', 'NONE'].includes(body.readingUnit)) throw new ApiError(400, 'Meter type is required');
 
     const rented = row.equipment_type === 'Rent';
-    return machineService.create(
+    const machine = await machineService.create(
       {
         name: row.equipment_name,
         ownershipType: rented ? 'RENTED' : 'OWNED',
@@ -85,6 +95,40 @@ class EquipmentOnboardingService {
       },
       ctx
     );
+
+    await this.linkToIndentItem(itemId, machine.id);
+    return machine;
+  }
+
+  /**
+   * Points the indent item at the machine just onboarded. `machine_id` holds one machine, so a line ordered in quantity > 1 is
+   * peeled: one unit moves onto a row of its own carrying this machine, and the original row keeps the remaining units. The
+   * machine's `PMS Indent Item` specification is re-stamped with the row it ends up on, so both links name the same row.
+   */
+  private async linkToIndentItem(itemId: number, machineId: string) {
+    await prisma.$transaction(async (tx) => {
+      const item = await tx.pMSIndentItem.findUnique({ where: { id: itemId } });
+      if (!item) throw new ApiError(404, 'Indent item not found');
+      if (item.machine_id === machineId) return;
+
+      let rowId = itemId;
+      const units = Math.max(1, Math.round(Number(item.quantity)));
+      if (item.machine_id || units > 1) {
+        // The row is taken (or still covers more units): peel this unit onto a copy of the line.
+        const { id: _id, quantity: _q, machine_id: _m, ...rest } = item as any;
+        const unit = await tx.pMSIndentItem.create({ data: { ...rest, quantity: 1, machine_id: machineId } });
+        rowId = unit.id;
+        if (units > 1) await tx.pMSIndentItem.update({ where: { id: itemId }, data: { quantity: units - 1 } });
+      } else {
+        await tx.pMSIndentItem.update({ where: { id: itemId }, data: { machine_id: machineId } });
+      }
+
+      if (rowId !== itemId) {
+        const m = await tx.machine.findUnique({ where: { id: machineId }, select: { specifications: true } });
+        const specs = m?.specifications && typeof m.specifications === 'object' && !Array.isArray(m.specifications) ? (m.specifications as any) : {};
+        await tx.machine.update({ where: { id: machineId }, data: { specifications: { ...specs, [ITEM_KEY]: rowId } } });
+      }
+    });
   }
 }
 

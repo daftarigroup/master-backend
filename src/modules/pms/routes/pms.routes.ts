@@ -31,6 +31,9 @@ router.get('/equipment-billing/preview', asyncHandler(async (req: Request, res: 
 router.get('/equipment-bills', asyncHandler(async (req: Request, res: Response) => {
   res.json({ success: true, data: await equipmentBillingService.list(req.query) });
 }));
+router.get('/equipment-bills/:id', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await equipmentBillingService.get(req.params.id) });
+}));
 router.post('/equipment-bills', asyncHandler(async (req: Request, res: Response) => {
   res.status(201).json({ success: true, data: await equipmentBillingService.create(req.body), message: 'Equipment bill generated' });
 }));
