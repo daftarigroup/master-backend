@@ -1,5 +1,6 @@
 import { prisma } from '../../../database/prisma';
 import { ApiError } from '../../../utils/ApiError';
+import { billPaymentService } from './billPayment.service';
 
 const n = (v: any) => (v === null || v === undefined ? 0 : Number(v));
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -303,6 +304,7 @@ class EquipmentBillingService {
     const bill = await prisma.pMSEquipmentBill.findUnique({ where: { id } });
     if (!bill) throw new ApiError(404, 'Bill not found');
     if (bill.status === 'Applied') throw new ApiError(409, `${bill.bill_no} is already applied on a sub contractor bill`);
+    if ((await billPaymentService.paid('EQUIPMENT', String(id))) > 0) throw new ApiError(409, `${bill.bill_no} has payments. Cancel them before deleting it`);
     await prisma.pMSEquipmentBill.delete({ where: { id } });
   }
 }

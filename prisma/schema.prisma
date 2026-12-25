@@ -4473,3 +4473,23 @@ model PMSEquipmentBill {
   @@index([project_id])
   @@map("pms_equipment_bill")
 }
+
+// Part payments (installments) against a sub contractor bill or an equipment bill. Paid / balance are always the sum of these.
+model PMSBillPayment {
+  id           Int       @id @default(autoincrement())
+  bill_type    String    @db.Text // SUBCON (pms_rm_bill.id) | EQUIPMENT (pms_equipment_bill.id)
+  bill_ref     String    @db.Text
+  percent      Decimal   @db.Decimal(7, 2) // of the total bill amount
+  amount       Decimal   @db.Decimal(15, 2)
+  paid_on      DateTime  @db.Date
+  mode         String?   @db.Text
+  reference    String?   @db.Text
+  remarks      String?   @db.Text
+  created_by   String?   @db.Text
+  created_at   DateTime  @default(now()) @db.Timestamptz()
+  cancelled_at DateTime? @db.Timestamptz()
+  cancelled_by String?   @db.Text
+
+  @@index([bill_type, bill_ref])
+  @@map("pms_bill_payment")
+}

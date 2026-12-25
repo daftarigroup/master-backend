@@ -1,3 +1,4 @@
+import { billPaymentService } from './billPayment.service';
 import { pmsRepository } from '../repositories/project.repository';
 import { ApiError } from '../../../utils/ApiError';
 import { parseExpected, staleError } from '../lib/concurrency';
@@ -465,12 +466,21 @@ export class PMSService {
       updateData.calculations = data.calculations;
     }
 
+    const paid = await billPaymentService.paid('SUBCON', bill.id.toString());
+    if (paid > 0) {
+      if (updateData.status !== undefined && updateData.status !== 'billed') throw new ApiError(409, 'This bill has payments. Cancel them before reopening it');
+      if (updateData.total_amount !== undefined && Number(updateData.total_amount ?? 0) < paid) {
+        throw new ApiError(409, `Bill amount cannot be less than the ${paid} already paid`);
+      }
+    }
+
     return pmsRepository.updateRMBill(bill.id, updateData);
   }
 
   async deleteRMBill(billId: string) {
     const bill = await pmsRepository.findRMBill(billId);
     if (!bill) throw new ApiError(404, `RM Bill not found with ID: ${billId}`);
+    if ((await billPaymentService.paid('SUBCON', bill.id.toString())) > 0) throw new ApiError(409, 'This bill has payments. Cancel them before deleting it');
     return pmsRepository.deleteRMBill(bill.id);
   }
 

@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { currentUserContext } from '../../../utils/currentUser';
 import { equipmentBillingService } from '../services/equipmentBilling.service';
+import { billPaymentService } from '../services/billPayment.service';
 import { equipmentOnboardingService } from '../services/equipmentOnboarding.service';
 import { pmsService } from '../services/project.service';
 import { projectController } from '../controllers/project.controller';
@@ -118,6 +119,20 @@ router.put('/projects/:id/drawings', projectController.upsertDrawings);
 router.get('/projects/:id/material-requirements', projectController.listMaterialRequirements);
 router.post('/projects/:id/material-requirements', projectController.createMaterialRequirement);
 router.delete('/material-requirements/:reqId', projectController.deleteMaterialRequirement);
+
+// ==================== BILL PART PAYMENTS (sub contractor + equipment) ====================
+router.get('/bill-payments', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await billPaymentService.list(req.query.bill_type) });
+}));
+router.get('/bill-payments/summary', asyncHandler(async (req: Request, res: Response) => {
+  res.json({ success: true, data: await billPaymentService.summary(req.query) });
+}));
+router.post('/bill-payments', asyncHandler(async (req: any, res: Response) => {
+  res.status(201).json({ success: true, data: await billPaymentService.create(req.body, req.user?.id ? String(req.user.id) : null), message: 'Payment recorded' });
+}));
+router.post('/bill-payments/:id/cancel', asyncHandler(async (req: any, res: Response) => {
+  res.json({ success: true, data: await billPaymentService.cancel(req.params.id, req.user?.id ? String(req.user.id) : null), message: 'Payment cancelled' });
+}));
 
 // ==================== RM / RA BILLS ====================
 router.get('/projects/:id/rm-bills', billingController.listRMBills);
