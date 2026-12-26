@@ -25,7 +25,8 @@ pool.on('error', (err) => {
 
 const adapter = new PrismaPg(pool);
 
-const basePrisma = new PrismaClient({ adapter });
+// The budget is money data: left out of every project query unless a query selects it (PMS dashboard only)
+const basePrisma = new PrismaClient({ adapter, omit: { pMSProject: { budget_amount: true } } });
 
 // Query Timing Middleware Extension (logs any query exceeding 200ms as [SLOW QUERY])
 export const prisma: PrismaClient = basePrisma.$extends({

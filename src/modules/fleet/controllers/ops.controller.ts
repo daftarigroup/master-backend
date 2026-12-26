@@ -40,6 +40,7 @@ export const opsController = {
   updateWorkType: h(async (req, res) => ok(res, await workTypeService.update(ctx(req), id(req), body(req)))),
 
   // assignments
+  assignmentHistory: h(async (req, res) => ok(res, await assignmentService.history(ctx(req), id(req)))),
   listAssignments: h(async (req, res) => ok(res, await assignmentService.list(ctx(req), query(req)))),
   assign: h(async (req, res) => ok(res, await assignmentService.assign(ctx(req), body(req)), 201)),
   updateAssignment: h(async (req, res) => ok(res, await assignmentService.update(ctx(req), id(req), body(req)))),

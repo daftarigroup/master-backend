@@ -85,6 +85,19 @@ function mapRow(m: MachineRow, status: DerivedStatus, today: string) {
 }
 
 export const assignmentService = {
+  /** Everywhere one machine has worked and who has operated it, newest first. Read-only. */
+  async history(ctx: UserAuthContext, machineId: string) {
+    await loadMachineInScope(prisma, ctx, machineId);
+    const [assignments, operators] = await Promise.all([
+      prisma.machineAssignment.findMany({ where: { machineId }, orderBy: { startedAt: 'desc' }, take: 200, include: { firm: { select: { firm_name: true } }, siteLocation: { select: { location: true } }, responsible: { select: { name: true, user_name: true } } } }),
+      prisma.machineOperatorAssignment.findMany({ where: { machineId }, orderBy: { validFrom: 'desc' }, take: 200, include: { user: { select: { name: true, user_name: true } } } }),
+    ]);
+    return {
+      assignments: assignments.map((a) => ({ id: a.id, project: a.firm.firm_name, site: a.siteLocation?.location ?? null, from: a.startedAt.toISOString(), to: a.endedAt?.toISOString() ?? null, endReason: a.endReason, responsible: userName(a.responsible) })),
+      operators: operators.map((o) => ({ id: o.id, name: userName(o.user), shift: o.shift, from: day(o.validFrom), to: day(o.endedAt ?? o.validTill), ended: o.endedAt !== null })),
+    };
+  },
+
   /** Rows + tiles. The tiles ignore the status filter (so a tile count always equals the list you get by tapping it) and sum to the total. */
   async list(ctx: UserAuthContext, q: AssignmentListQuery) {
     const today = toIstDateString(new Date());

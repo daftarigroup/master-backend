@@ -14,6 +14,7 @@ import pmsRoutes from '../modules/pms/routes/pms.routes';
 import { authenticateJWT, requireLogin } from '../middleware/auth.middleware';
 import { pageGuard } from '../middleware/pageAccess';
 import queryRoutes from '../modules/query/query.routes';
+import activityLogRoutes from './activityLog.routes';
 import { getAwsConfigStatus } from '../config';
 import { prisma } from '../database/prisma';
 import { UserController } from '../modules/store/controllers/user.controller';
@@ -100,6 +101,7 @@ router.use('/repair-system', authenticateJWT, requireLogin, pageGuard('repair-sy
 router.use('/fleet', authenticateJWT, pageGuard('fleet'), fleetRoutes);
 router.use('/pms', authenticateJWT, requireLogin, pageGuard('pms'), pmsRoutes);
 router.use('/queries', authenticateJWT, requireLogin, queryRoutes);
+router.use('/activity-logs', authenticateJWT, requireLogin, activityLogRoutes);
 // /assets, /maintenance, /repair-system and /user/list are for logged-in users only: before this, a request with no token reached
 // them with no user (approve / transfer / mark-done accepted anonymous calls). The public QR route above stays open.
 

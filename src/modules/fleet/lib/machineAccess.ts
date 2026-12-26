@@ -26,7 +26,8 @@ export async function isOperatorScoped(ctx: UserAuthContext): Promise<boolean> {
   return !(await hasPageAccessKey(ctx, ASSET_ALL_KEYS));
 }
 
-export async function machineAccessWhere(ctx: UserAuthContext, requestedFirm?: unknown): Promise<Prisma.MachineWhereInput> {
+/** `allInFirm` skips operator scope (rule 2); the firm rule always applies. */
+export async function machineAccessWhere(ctx: UserAuthContext, requestedFirm?: unknown, allInFirm = false): Promise<Prisma.MachineWhereInput> {
   const scope = resolveFirmScope(ctx, requestedFirm);
   const firmPart: Prisma.MachineWhereInput = scope.all
     ? {}
@@ -40,7 +41,7 @@ export async function machineAccessWhere(ctx: UserAuthContext, requestedFirm?: u
         ],
       };
 
-  if (!(await isOperatorScoped(ctx))) return firmPart;
+  if (allInFirm || !(await isOperatorScoped(ctx))) return firmPart;
   if (ctx.userId === null) return { firmId: NO_FIRM };
 
   const me = ctx.userId;

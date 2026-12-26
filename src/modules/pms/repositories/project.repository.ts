@@ -60,6 +60,7 @@ export class PMSRepository {
   async listProjects(filters?: {
     search?: string;
     status?: string;
+    light?: boolean;
   }) {
     const where: any = {};
 
@@ -83,8 +84,10 @@ export class PMSRepository {
     return prisma.pMSProject.findMany({
       where,
       orderBy: { id: 'desc' },
+      // the work order file is stored as text (MBs); the header list leaves it out
+      ...(filters?.light ? { omit: { work_order_document: true } } : {}),
       include: {
-        minors: true,
+        minors: filters?.light ? { omit: { schedule_rows: true, schedule_headers: true } } : true,
       },
     });
   }

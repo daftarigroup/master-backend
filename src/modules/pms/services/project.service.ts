@@ -16,6 +16,7 @@ export class PMSService {
     return pmsRepository.listProjects({
       search: query?.search as string,
       status: query?.status as string,
+      light: query?.light === '1',
     });
   }
 

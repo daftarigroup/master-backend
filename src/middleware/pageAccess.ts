@@ -187,6 +187,7 @@ const WRITE_RULES: Record<string, Rule[]> = {
     // design, minors and schedules are edited from both the drawing and the execution pages
     [/^\/(projects\/[^/]+\/(design|minors)$|minors\/)/, ['pms_drawings', 'pms_execution']],
     [/^\/(projects\/[^/]+\/(executions|actuals|stage-entries|material-requirements|calc-state)|executions|actuals|stage-entries|material-requirements)(\/|$)/, ['pms_execution']],
+    [/^\/projects\/[^/]+\/budget$/, ['pms_billing']],
     // the project itself, and (catch-all) any new route until it gets its own rule
     [/./, ['pms_projects']],
   ],

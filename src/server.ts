@@ -1,5 +1,6 @@
 import app from './app/app';
 import { config, getAwsConfigStatus } from './config';
+import { flushActivityLog } from './middleware/activityLog.middleware';
 import { syncAllSequences } from './modules/store/controllers/generic.controller';
 
 const server = app.listen(config.port, () => {
@@ -18,6 +19,13 @@ const server = app.listen(config.port, () => {
     console.warn('⚠️ Sequence sync on startup notice:', err);
   });
 });
+
+// A deploy or restart writes the buffered activity rows before exiting
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(signal, () => {
+    flushActivityLog().finally(() => process.exit(0));
+  });
+}
 
 process.on('unhandledRejection', (err: Error) => {
   console.error('UNHANDLED REJECTION! 💥 Shutting down...', err);

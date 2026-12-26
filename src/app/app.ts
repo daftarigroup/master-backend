@@ -7,6 +7,7 @@ import morgan from 'morgan';
 import apiRouter from '../routes';
 import { errorHandler } from '../middleware/error.middleware';
 import { authenticateJWT } from '../middleware/auth.middleware';
+import { activityLog } from '../middleware/activityLog.middleware';
 import { ApiError } from '../utils/ApiError';
 
 const app = express();
@@ -30,6 +31,7 @@ app.use(cors({
     'X-Act-As-Tenant',
     'x-tenant-id',
     'X-Tenant-ID',
+    'X-Page',
   ],
 }));
 
@@ -42,7 +44,7 @@ app.use(express.urlencoded({ limit: '100mb', extended: true }));
 app.use(cookieParser());
 
 // Base authentication check
-app.use('/api', authenticateJWT, apiRouter);
+app.use('/api', authenticateJWT, activityLog, apiRouter);
 
 // 404 Handler
 app.use((req, res, next) => {

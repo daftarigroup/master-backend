@@ -54,6 +54,7 @@ export const machineMapper = {
       departmentId: row.departmentId ? String(row.departmentId) : null,
       department: row.department ? { id: String(row.department.id), name: row.department.name } : null,
       name: row.name,
+      assetId: row.assetId ?? null,
       assetCode: row.assetCode,
       qrCode: row.qrCode,
       serialNumber: row.serialNumber,

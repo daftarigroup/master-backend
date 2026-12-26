@@ -17,6 +17,7 @@ import multer from 'multer';
 import { fileController } from '../controllers/file.controller';
 import { MAX_FILE_BYTES } from '../services/pmsFile.service';
 import { validate } from '../../../middleware/validate.middleware';
+import { dashboardController } from '../controllers/dashboard.controller';
 import { createProjectSchema, updateProjectSchema, createMinorSchema } from '../validators/project.validator';
 
 const router = Router();
@@ -61,6 +62,10 @@ router.post('/projects', validate(createProjectSchema), projectController.create
 router.get('/projects/:id', projectController.getById);
 router.patch('/projects/:id', validate(updateProjectSchema), projectController.update);
 router.delete('/projects/:id', projectController.delete);
+
+// ==================== DASHBOARD ====================
+router.get('/projects/:id/dashboard', dashboardController.get);
+router.patch('/projects/:id/budget', dashboardController.setBudget);
 
 // ==================== MINORS ====================
 router.get('/projects/:id/minors', minorController.list);

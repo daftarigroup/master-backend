@@ -30,6 +30,7 @@ router.post('/work-types', validateParsed(createWorkTypeSchema), c.createWorkTyp
 router.patch('/work-types/:id', validateParsed(updateWorkTypeSchema), c.updateWorkType);
 
 // Assignment Status
+router.get('/machines/:id/assignment-history', c.assignmentHistory);
 router.get('/assignments', validateParsed(listAssignmentsSchema), c.listAssignments);
 router.post('/assignments', validateParsed(assignMachineSchema), c.assign);
 router.patch('/assignments/:id', validateParsed(updateAssignmentSchema), c.updateAssignment);

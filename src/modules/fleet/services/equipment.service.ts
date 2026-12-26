@@ -14,6 +14,7 @@ import { money } from '../cost/serialize';
 import { monthBounds } from '../cost/period';
 import { DerivedStatus, deriveStatus, isInFleet } from '../cost/utilization';
 import { istMonthOf, toIstDateString } from '../lib/istDate';
+import { hasPageAccessKey } from '../../../middleware/requireCostAccess';
 import { machineAccessWhere } from '../lib/machineAccess';
 import { loadMachineInScope, num, scopeOf } from './common';
 
@@ -98,6 +99,9 @@ async function buildRows(machines: MachineRow[], month: string, withCost: boolea
 type Row = Awaited<ReturnType<typeof buildRows>>[number];
 const publicRow = ({ _run, _available, _hoursMachine, ...row }: Row) => row;
 
+/** The equipment list replaced All Machines, which showed every machine of the firm to its users. */
+const seesAllMachines = (ctx: UserAuthContext) => hasPageAccessKey(ctx, ['maint_machines', 'maintMachines']);
+
 export const equipmentService = {
   async list(ctx: UserAuthContext, q: EquipmentQuery) {
     const withCost = await canViewCost(ctx);
@@ -112,7 +116,7 @@ export const equipmentService = {
       ...(q.siteId ? { siteLocationId: q.siteId } : {}),
       ...(q.vendor ? { OR: [{ rentalVendorName: { contains: q.vendor, mode: 'insensitive' } }, { rentalVendor: { name: { contains: q.vendor, mode: 'insensitive' } } }] } : {}),
       AND: [
-        await machineAccessWhere(ctx, q.firmId),
+        await machineAccessWhere(ctx, q.firmId, await seesAllMachines(ctx)),
         ...(search
           ? [
               {
@@ -176,7 +180,8 @@ export const equipmentService = {
 
   /** The desktop drawer / Cost Tracking header: one machine, same numbers as the list. */
   async summary(ctx: UserAuthContext, machineId: string, month?: string) {
-    await loadMachineInScope(prisma, ctx, machineId);
+    if (!(await seesAllMachines(ctx))) await loadMachineInScope(prisma, ctx, machineId);
+    else if (!(await prisma.machine.findFirst({ where: { AND: [{ id: machineId }, await machineAccessWhere(ctx, undefined, true)] }, select: { id: true } }))) throw ApiError.notFound('Machine not found');
     const m = (await prisma.machine.findUnique({
       where: { id: machineId },
       include: { siteLocation: { select: { location: true } }, rentalVendor: { select: { name: true } }, asset: { select: { status: true } } },
