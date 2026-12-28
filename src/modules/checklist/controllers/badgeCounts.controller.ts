@@ -24,6 +24,53 @@ const toGroups = (rows: { firm_id: bigint | null; firm_name: string | null; _cou
     count: r._count._all,
   }));
 
+/** A task's date as the submission page reads it: planned, else start, else created. */
+const dated = (op: 'lte' | 'gt', at: Date) => ({
+  OR: [
+    { planned_date: { [op]: at } },
+    { planned_date: null, task_start_date: { [op]: at } },
+    { planned_date: null, task_start_date: null, created_at: { [op]: at } },
+  ],
+});
+
+/**
+ * Open checklist tasks as the submission page lists them by default: everything due today or
+ * overdue, plus only the next upcoming date of each recurring task.
+ */
+async function checklistOpenGroups(scope: any, dueBefore: Date) {
+  const open = (date: object) => ({ AND: [scope, openWhere, date] });
+  const [due, upcoming] = await Promise.all([
+    prisma.checklistTask.groupBy({
+      by: ['firm_id', 'firm_name'],
+      where: open(dated('lte', dueBefore)),
+      _count: { _all: true },
+    }),
+    prisma.checklistTask.groupBy({
+      by: ['firm_id', 'firm_name', 'doer_id', 'task_description'],
+      where: open(dated('gt', dueBefore)),
+    }),
+  ]);
+
+  const groups = toGroups(due);
+  const seen = new Set<string>();
+  for (const t of upcoming) {
+    const key = `${t.firm_id ?? ''}_${t.doer_id ?? ''}_${(t.task_description || '').toLowerCase().trim()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    groups.push(...toGroups([{ firm_id: t.firm_id, firm_name: t.firm_name, _count: { _all: 1 } }]));
+  }
+  return groups;
+}
+
+/** End of "today" in the browser's time zone; the server's own if it is not sent. */
+function endOfToday(value: unknown): Date {
+  const sent = new Date(String(value ?? ''));
+  if (!Number.isNaN(sent.getTime())) return sent;
+  const end = new Date();
+  end.setHours(23, 59, 59, 999);
+  return end;
+}
+
 export class BadgeCountsController {
   counts = asyncHandler(async (req: FirmScopedRequest, res: Response) => {
     const scope = buildScopeWhere(req);
@@ -31,7 +78,7 @@ export class BadgeCountsController {
     const _count = { _all: true as const };
 
     const [checklistOpen, delegationOpen, checklistDone, delegationDone] = await Promise.all([
-      prisma.checklistTask.groupBy({ by, where: { ...scope, ...openWhere }, _count }),
+      checklistOpenGroups(scope, endOfToday(req.query.dueBefore)),
       prisma.delegationTask.groupBy({ by, where: { ...scope, ...openWhere }, _count }),
       prisma.checklistTask.groupBy({ by, where: { ...scope, status: 'done' }, _count }),
       prisma.delegationTask.groupBy({ by, where: { ...scope, status: { in: ['done', 'extend'] } }, _count }),
@@ -40,7 +87,7 @@ export class BadgeCountsController {
     res.json({
       success: true,
       data: {
-        checklistOpen: toGroups(checklistOpen),
+        checklistOpen,
         delegationOpen: toGroups(delegationOpen),
         approval: [...toGroups(checklistDone), ...toGroups(delegationDone)],
       },
