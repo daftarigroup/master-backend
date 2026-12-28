@@ -42,6 +42,12 @@ export const subscriptionsService = {
     return subscription;
   },
 
+  async getSubscriptionState(id: string) {
+    const subscription = await subscriptionsRepository.findState(id);
+    if (!subscription) throw ApiError.notFound('Subscription not found');
+    return subscription;
+  },
+
   async createSubscription({
     requestedDate,
     companyName,
@@ -93,7 +99,7 @@ export const subscriptionsService = {
   },
 
   async updateSubscription(id: string, data: any) {
-    await this.getSubscriptionById(id);
+    await this.getSubscriptionState(id);
     const {
       companyName,
       subscriberName,
@@ -125,7 +131,7 @@ export const subscriptionsService = {
   },
 
   async deleteSubscription(id: string) {
-    await this.getSubscriptionById(id);
+    await this.getSubscriptionState(id);
     await subscriptionsRepository.remove(id);
   },
 
@@ -136,7 +142,7 @@ export const subscriptionsService = {
     if (!['Approved', 'Rejected'].includes(status)) {
       throw ApiError.badRequest('status must be Approved or Rejected');
     }
-    await this.getSubscriptionById(id);
+    await this.getSubscriptionState(id);
     return subscriptionsRepository.update(id, {
       status,
       approvalNo,
@@ -157,7 +163,7 @@ export const subscriptionsService = {
       paymentFileContent?: string;
     }
   ) {
-    const subscription = await this.getSubscriptionById(id);
+    const subscription = await this.getSubscriptionState(id);
     if (subscription.status !== 'Approved') {
       throw ApiError.badRequest('Only approved subscriptions can be paid');
     }
@@ -199,7 +205,7 @@ export const subscriptionsService = {
   },
 
   async recordRenewal(subscriptionId: string, { endDate }: { endDate?: string | Date | null }) {
-    const subscription = await this.getSubscriptionById(subscriptionId);
+    const subscription = await this.getSubscriptionState(subscriptionId);
 
     return prisma.$transaction(async (tx) => {
       const renewalNo = await docCounterService.nextDocSerial('subscriptionRenewal', 'RN', tx);

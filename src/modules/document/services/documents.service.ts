@@ -44,6 +44,10 @@ export const documentsService = {
     return document;
   },
 
+  async assertDocumentExists(id: string) {
+    if (!(await documentsRepository.findKey(id))) throw ApiError.notFound('Document not found');
+  },
+
   async createDocument({
     companyName,
     documentType,
@@ -86,7 +90,7 @@ export const documentsService = {
   },
 
   async updateDocument(id: string, data: any) {
-    await this.getDocumentById(id);
+    await this.assertDocumentExists(id);
     const {
       companyName,
       documentType,
@@ -114,7 +118,7 @@ export const documentsService = {
   },
 
   async deleteDocument(id: string) {
-    await this.getDocumentById(id);
+    await this.assertDocumentExists(id);
     await documentsRepository.remove(id);
   },
 

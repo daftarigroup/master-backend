@@ -2,8 +2,12 @@ import { Router } from 'express';
 import { documentsController } from '../controllers/documents.controller';
 import { subscriptionsController } from '../controllers/subscriptions.controller';
 import { loansController } from '../controllers/loans.controller';
+import { badgeCountsController } from '../controllers/badgeCounts.controller';
 
 const router = Router();
+
+// Sidebar counts
+router.get('/badge-counts', badgeCountsController.counts);
 
 // Documents
 router.get('/documents', documentsController.list);

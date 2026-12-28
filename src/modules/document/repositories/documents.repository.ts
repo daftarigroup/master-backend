@@ -94,16 +94,21 @@ export const documentsRepository = {
     return client.docDocument.findUnique({ where: { id } });
   },
 
+  /** Existence check that does not load the stored file. */
+  findKey(id: string) {
+    return prisma.docDocument.findUnique({ where: { id }, select: { id: true } });
+  },
+
   create(data: Prisma.DocDocumentCreateInput, client: Prisma.TransactionClient | typeof prisma = prisma) {
-    return client.docDocument.create({ data });
+    return client.docDocument.create({ data, select: documentListSelect });
   },
 
   update(id: string, data: Prisma.DocDocumentUpdateInput, client: Prisma.TransactionClient | typeof prisma = prisma) {
-    return client.docDocument.update({ where: { id }, data });
+    return client.docDocument.update({ where: { id }, data, select: documentListSelect });
   },
 
   remove(id: string) {
-    return prisma.docDocument.delete({ where: { id } });
+    return prisma.docDocument.delete({ where: { id }, select: { id: true } });
   },
 
   async findRenewals(options: { documentId?: string; search?: string; skip?: number; take?: number; includeContent?: boolean } = {}) {
@@ -144,7 +149,7 @@ export const documentsRepository = {
   },
 
   createRenewal(data: Prisma.DocRenewalCreateInput, client: Prisma.TransactionClient | typeof prisma = prisma) {
-    return client.docRenewal.create({ data });
+    return client.docRenewal.create({ data, select: renewalListSelect });
   },
 
   async findShares(options: { docSerial?: string; search?: string; skip?: number; take?: number } = {}) {
