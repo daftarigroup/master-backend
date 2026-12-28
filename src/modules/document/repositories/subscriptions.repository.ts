@@ -81,16 +81,34 @@ export const subscriptionsRepository = {
     return client.docSubscription.findUnique({ where: { id } });
   },
 
+  /** The fields the service checks or copies into a renewal, without the stored files. */
+  findState(id: string) {
+    return prisma.docSubscription.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        status: true,
+        sn: true,
+        companyName: true,
+        subscriberName: true,
+        subscriptionName: true,
+        frequency: true,
+        price: true,
+        endDate: true,
+      },
+    });
+  },
+
   create(data: Prisma.DocSubscriptionCreateInput, client: Prisma.TransactionClient | typeof prisma = prisma) {
-    return client.docSubscription.create({ data });
+    return client.docSubscription.create({ data, select: subscriptionListSelect });
   },
 
   update(id: string, data: Prisma.DocSubscriptionUpdateInput, client: Prisma.TransactionClient | typeof prisma = prisma) {
-    return client.docSubscription.update({ where: { id }, data });
+    return client.docSubscription.update({ where: { id }, data, select: subscriptionListSelect });
   },
 
   remove(id: string) {
-    return prisma.docSubscription.delete({ where: { id } });
+    return prisma.docSubscription.delete({ where: { id }, select: { id: true } });
   },
 
   async findRenewals(options: { subscriptionId?: string; search?: string; skip?: number; take?: number } = {}) {

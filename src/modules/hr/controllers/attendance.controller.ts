@@ -4,6 +4,7 @@ import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
 import { attendanceOwnerOnly } from '../../../middleware/pageAccess';
 import { HrAuditService } from '../services/hrAudit.service';
+import { empLite, empName } from '../lib/employeeSelect';
 
 const PUNCH_TYPES = ['in', 'out', 'half_day', 'full_day'] as const;
 type PunchType = (typeof PUNCH_TYPES)[number];
@@ -170,9 +171,7 @@ export class AttendanceController {
     const records = await prisma.hrAttendance.findMany({
       where: { date, ...(await this.ownerWhere(req)) },
       include: {
-        employee: {
-          include: { department: true },
-        },
+        employee: empLite,
       },
     });
 
@@ -196,7 +195,7 @@ export class AttendanceController {
     const records = await prisma.hrAttendance.findMany({
       where,
       include: {
-        employee: { include: { department: true } },
+        employee: empLite,
       },
     });
 
@@ -224,7 +223,7 @@ export class AttendanceController {
       where,
       orderBy: { date: 'asc' },
       include: {
-        employee: { include: { department: true } },
+        employee: empLite,
       },
     });
 
@@ -737,7 +736,7 @@ export class AttendanceController {
       where,
       orderBy: { created_at: 'desc' },
       take: 200,
-      include: { employee: { include: { department: true } } },
+      include: { employee: empLite },
     });
 
     res.json({
@@ -905,7 +904,7 @@ export class AttendanceController {
     const claims = await prisma.hrAttendanceClaim.findMany({
       where: { employee_id: employeeId },
       orderBy: { created_at: 'desc' },
-      include: { employee: true },
+      include: { employee: empName },
     });
 
     res.json({
@@ -942,7 +941,7 @@ export class AttendanceController {
     const claims = await prisma.hrAttendanceClaim.findMany({
       where,
       orderBy: { created_at: 'desc' },
-      include: { employee: true },
+      include: { employee: empName },
     });
 
     res.json({

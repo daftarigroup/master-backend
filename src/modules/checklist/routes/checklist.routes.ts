@@ -5,6 +5,7 @@ import { scopeToFirmAccess } from '../middleware/scopeToFirmAccess.middleware';
 import { TaskController } from '../controllers/task.controller';
 import { ChecklistTaskController } from '../controllers/checklistTask.controller';
 import { DelegationTaskController } from '../controllers/delegationTask.controller';
+import { BadgeCountsController } from '../controllers/badgeCounts.controller';
 import { assignTaskSchema } from '../validators/assignTask.validator';
 import { submitChecklistTaskSchema, rejectChecklistTaskSchema } from '../validators/checklistTask.validator';
 import { submitDelegationTaskSchema, rejectDelegationTaskSchema } from '../validators/delegationTask.validator';
@@ -16,6 +17,9 @@ const delegationTaskController = new DelegationTaskController();
 
 const ANY_ROLE = ['SUPER_ADMIN', 'ADMIN', 'USER'] as const;
 const ADMIN_ROLES = ['SUPER_ADMIN', 'ADMIN'] as const;
+
+// ==================== SIDEBAR COUNTS ====================
+router.get('/badge-counts', requireRole(...ANY_ROLE), scopeToFirmAccess, new BadgeCountsController().counts);
 
 // ==================== UNIFIED ASSIGN-TASK ====================
 router.post(

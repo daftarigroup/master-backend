@@ -42,6 +42,12 @@ export const loansService = {
     return loan;
   },
 
+  async getLoanState(id: string) {
+    const loan = await loansRepository.findState(id);
+    if (!loan) throw ApiError.notFound('Loan not found');
+    return loan;
+  },
+
   async createLoan({
     loanName,
     bankName,
@@ -87,7 +93,7 @@ export const loansService = {
   },
 
   async updateLoan(id: string, data: any) {
-    await this.getLoanById(id);
+    await this.getLoanState(id);
     const {
       loanName,
       bankName,
@@ -115,12 +121,12 @@ export const loansService = {
   },
 
   async deleteLoan(id: string) {
-    await this.getLoanById(id);
+    await this.getLoanState(id);
     await loansRepository.remove(id);
   },
 
   async requestForeclosure(id: string, { requesterName }: { requesterName?: string }) {
-    await this.getLoanById(id);
+    await this.getLoanState(id);
     return loansRepository.update(id, {
       foreclosureStatus: 'Pending',
       requestDate: new Date(),
@@ -132,7 +138,7 @@ export const loansService = {
     id: string,
     { documentCollectionRemarks }: { documentCollectionRemarks?: string }
   ) {
-    const loan = await this.getLoanById(id);
+    const loan = await this.getLoanState(id);
     if (loan.foreclosureStatus !== 'Pending') {
       throw ApiError.badRequest('Foreclosure must be requested before collecting documents');
     }
@@ -144,7 +150,7 @@ export const loansService = {
   },
 
   async collectNoc(id: string) {
-    const loan = await this.getLoanById(id);
+    const loan = await this.getLoanState(id);
     if (loan.documentStatus !== 'Yes') {
       throw ApiError.badRequest('Documents must be collected before collecting NOC');
     }
@@ -155,7 +161,7 @@ export const loansService = {
     id: string,
     { settlementDate, nextDate }: { settlementDate?: string | Date | null; nextDate?: string | Date | null }
   ) {
-    const loan = await this.getLoanById(id);
+    const loan = await this.getLoanState(id);
     if (loan.collectNocStatus !== 'Yes') {
       throw ApiError.badRequest('NOC must be collected before final settlement');
     }

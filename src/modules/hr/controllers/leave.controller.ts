@@ -4,6 +4,7 @@ import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
 import { HrAuditService } from '../services/hrAudit.service';
 import { pageMode, type PageGuardedRequest } from '../../../middleware/pageAccess';
+import { empLite } from '../lib/employeeSelect';
 
 type LeaveDay = { date: string; type: 'full' | 'half'; half?: 'first' | 'second'; decision?: 'approved' | 'rejected' };
 
@@ -62,7 +63,7 @@ export class LeaveController {
       where,
       orderBy: { created_at: 'desc' },
       include: {
-        employee: { include: { department: true } },
+        employee: empLite,
       },
     });
 
@@ -80,7 +81,7 @@ export class LeaveController {
       where: { status: 'pending' },
       orderBy: { created_at: 'desc' },
       include: {
-        employee: { include: { department: true } },
+        employee: empLite,
       },
     });
 
@@ -98,7 +99,7 @@ export class LeaveController {
     const leave = await prisma.hrLeave.findUnique({
       where: { id },
       include: {
-        employee: { include: { department: true } },
+        employee: empLite,
       },
     });
 
@@ -119,7 +120,7 @@ export class LeaveController {
       where: { employee_id: employeeId },
       orderBy: { created_at: 'desc' },
       include: {
-        employee: { include: { department: true } },
+        employee: empLite,
       },
     });
 

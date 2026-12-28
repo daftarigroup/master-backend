@@ -10,6 +10,7 @@ import {
   PayPolicyRates,
   StructurePercents,
 } from '../services/salaryCalc.service';
+import { empLite } from '../lib/employeeSelect';
 
 const DEFAULT_STRUCTURE: StructurePercents = {
   basicPercent: 40,
@@ -885,7 +886,7 @@ export class SalaryController {
       skip: (Number(page) - 1) * Number(limit),
       take: Number(limit),
       orderBy: [{ year: 'desc' }, { month: 'desc' }],
-      include: { employee: { include: { department: true } } },
+      include: { employee: empLite },
     });
 
     res.json({

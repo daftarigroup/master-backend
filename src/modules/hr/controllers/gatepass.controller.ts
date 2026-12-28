@@ -4,6 +4,7 @@ import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
 import { HrAuditService } from '../services/hrAudit.service';
 import { NotificationService } from '../services/notification.service';
+import { empLite } from '../lib/employeeSelect';
 
 export class GatePassController {
   private parseDateTime(input?: string | null, defaultOffsetHours = 0): Date {
@@ -70,7 +71,7 @@ export class GatePassController {
       where,
       orderBy: { created_at: 'desc' },
       include: {
-        employee: { include: { department: true } },
+        employee: empLite,
       },
     });
 
@@ -118,7 +119,7 @@ export class GatePassController {
     const id = BigInt(String(req.params.id));
     const pass = await prisma.hrGatePass.findUnique({
       where: { id },
-      include: { employee: { include: { department: true } } },
+      include: { employee: empLite },
     });
 
     if (!pass) throw new ApiError(404, 'Gate pass not found');
@@ -137,7 +138,7 @@ export class GatePassController {
     const passes = await prisma.hrGatePass.findMany({
       where: { employee_id: employeeId },
       orderBy: { created_at: 'desc' },
-      include: { employee: { include: { department: true } } },
+      include: { employee: empLite },
     });
 
     res.json({

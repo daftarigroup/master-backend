@@ -4,6 +4,9 @@ import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
 import { HrAuditService } from '../services/hrAudit.service';
 
+/** Never load the password or permission columns here. */
+const userLite = { select: { id: true, name: true, user_name: true } } as const;
+
 export class LeavingController {
   private formatLeavingEmployee(e: any) {
     const activeLoans = Array.isArray(e.loans) ? e.loans : [];
@@ -54,7 +57,7 @@ export class LeavingController {
       },
       include: {
         department: true,
-        user: true,
+        user: userLite,
         loans: { where: { status: 'active' } },
       },
       orderBy: { updated_at: 'desc' },
@@ -75,7 +78,7 @@ export class LeavingController {
 
     const emp = await prisma.employee.findFirst({
       where: { employee_id: employeeId },
-      include: { department: true, user: true, loans: { where: { status: 'active' } } },
+      include: { department: true, user: userLite, loans: { where: { status: 'active' } } },
     });
 
     if (!emp) throw new ApiError(404, 'Employee record not found');
@@ -99,7 +102,7 @@ export class LeavingController {
           { employee_id: String(employeeId) },
         ],
       },
-      include: { department: true, user: true, loans: { where: { status: 'active' } } },
+      include: { department: true, user: userLite, loans: { where: { status: 'active' } } },
     });
 
     if (!emp) throw new ApiError(404, 'Employee not found');
@@ -111,7 +114,7 @@ export class LeavingController {
         last_working_day: new Date(lastWorkingDay),
         leaving_reason: leavingReason || null,
       },
-      include: { department: true, user: true, loans: { where: { status: 'active' } } },
+      include: { department: true, user: userLite, loans: { where: { status: 'active' } } },
     });
 
     await HrAuditService.log({
@@ -143,7 +146,7 @@ export class LeavingController {
 
     const emp = await prisma.employee.findFirst({
       where,
-      include: { department: true, user: true, loans: { where: { status: 'active' } } },
+      include: { department: true, user: userLite, loans: { where: { status: 'active' } } },
     });
 
     if (!emp) throw new ApiError(404, 'Employee not found');
@@ -184,7 +187,7 @@ export class LeavingController {
       const updated = await tx.employee.update({
         where: { id: emp.id },
         data: updateData,
-        include: { department: true, user: true, loans: { where: { status: 'active' } } },
+        include: { department: true, user: userLite, loans: { where: { status: 'active' } } },
       });
 
       await HrAuditService.log(
@@ -220,7 +223,7 @@ export class LeavingController {
 
     const emp: any = await prisma.employee.findFirst({
       where,
-      include: { user: true },
+      include: { user: userLite },
     });
 
     if (!emp) throw new ApiError(404, 'Employee not found');

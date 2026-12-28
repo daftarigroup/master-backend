@@ -18,6 +18,7 @@ import { SocialController } from '../controllers/social.controller';
 import { AdvanceController } from '../controllers/advance.controller';
 import { LeavingController } from '../controllers/leaving.controller';
 import { LetterController } from '../controllers/letter.controller';
+import { BadgeCountsController } from '../controllers/badgeCounts.controller';
 import { DashboardController } from '../controllers/dashboard.controller';
 import { UploadController } from '../../store/controllers/upload.controller';
 
@@ -105,10 +106,11 @@ router.get(['/managers', '/hods', '/users'], requireRole(...ANY_ROLE), async (_r
   try {
     const users = await prisma.user.findMany({
       orderBy: { name: 'asc' },
-      include: {
-        employee: {
-          include: { department: true },
-        },
+      select: {
+        id: true,
+        name: true,
+        user_name: true,
+        employee: { select: { employee_id: true, emp_code: true, department: { select: { name: true } } } },
       },
     });
 
@@ -129,6 +131,15 @@ router.get(['/managers', '/hods', '/users'], requireRole(...ANY_ROLE), async (_r
     next(err);
   }
 });
+
+// ==================== SIDEBAR COUNTS (must stay above the /:id routes) ====================
+const badgeCounts = new BadgeCountsController();
+router.get('/indent/badge-count', badgeCounts.indent);
+router.get('/candidate/badge-count', requireRole(...ANY_ROLE), badgeCounts.candidate);
+router.get('/leave/badge-count', requireRole(...ANY_ROLE), badgeCounts.leave);
+router.get('/gate-pass/badge-count', requireRole(...ANY_ROLE), badgeCounts.gatePass);
+router.get('/advance-request/badge-count', requireRole(...ANY_ROLE), badgeCounts.advance);
+router.get('/employee/onboarding/badge-count', requireRole(...ANY_ROLE), badgeCounts.afterJoining);
 
 // ==================== HR INDENT / JOB REQUISITION ENDPOINTS ====================
 router.get(['/indent/get-pending', '/indents/get-pending'], indentController.getPending);

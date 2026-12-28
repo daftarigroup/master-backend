@@ -3,6 +3,7 @@ import { prisma } from '../../../database/prisma';
 import { asyncHandler } from '../../../utils/asyncHandler';
 import { ApiError } from '../../../utils/ApiError';
 import { HrAuditService } from '../services/hrAudit.service';
+import { empLite } from '../lib/employeeSelect';
 
 export class AdvanceController {
   private formatAdvance(a: any) {
@@ -43,7 +44,7 @@ export class AdvanceController {
     const requests = await prisma.hrAdvanceRequest.findMany({
       where,
       orderBy: { created_at: 'desc' },
-      include: { employee: { include: { department: true } } },
+      include: { employee: empLite },
     });
 
     res.json({
@@ -180,7 +181,7 @@ export class AdvanceController {
     const id = BigInt(String(req.params.id));
     const request = await prisma.hrAdvanceRequest.findUnique({
       where: { id },
-      include: { employee: { include: { department: true } } },
+      include: { employee: empLite },
     });
 
     if (!request) throw new ApiError(404, 'Advance request not found');
@@ -199,7 +200,7 @@ export class AdvanceController {
     const requests = await prisma.hrAdvanceRequest.findMany({
       where: { employee_id: employeeId },
       orderBy: { created_at: 'desc' },
-      include: { employee: { include: { department: true } } },
+      include: { employee: empLite },
     });
 
     res.json({
