@@ -22,6 +22,7 @@ export const submitLeaveSchema = z.object({
     hodName: z.string().min(1, 'HOD name is required'),
     hodId: z.string().optional().nullable(),
     substitute: z.string().min(1, 'Substitute is required'),
+    substituteId: z.string().optional().nullable(),
     leaveType: z.string().optional().nullable(),
     fromDate: z.string().min(1, 'From date is required'),
     toDate: z.string().min(1, 'To date is required'),

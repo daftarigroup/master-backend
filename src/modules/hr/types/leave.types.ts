@@ -36,6 +36,7 @@ export interface LeaveResponse {
   hodId?: string | null;
   hodName: string;
   substitute: string;
+  substituteId?: string | null;
   leaveType?: string | null;
   fromDate: string;
   toDate: string;

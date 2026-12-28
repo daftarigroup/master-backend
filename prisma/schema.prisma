@@ -1798,6 +1798,7 @@ model HrLeave {
   hod_id               String?   @db.Text
   hod_name             String?   @db.Text
   substitute           String?   @db.Text
+  substitute_id        String?   @db.Text
   leave_type           String?   @db.Text
   from_date            DateTime  @db.Timestamptz()
   to_date              DateTime  @db.Timestamptz()

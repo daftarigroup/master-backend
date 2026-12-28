@@ -33,6 +33,7 @@ export class LeaveController {
       hodId: l.hod_id || null,
       hodName: l.hod_name,
       substitute: l.substitute,
+      substituteId: l.substitute_id || null,
       leaveType: l.leave_type || null,
       fromDate: l.from_date.toISOString().slice(0, 10),
       toDate: l.to_date.toISOString().slice(0, 10),
@@ -163,6 +164,7 @@ export class LeaveController {
         hod_id: body.hodId ? String(body.hodId) : null,
         hod_name: body.hodName,
         substitute: body.substitute,
+        substitute_id: body.substituteId || null,
         leave_type: body.leaveType || 'Casual Leave (CL)',
         from_date: fromDate,
         to_date: toDate,
@@ -214,10 +216,9 @@ export class LeaveController {
       where: {
         AND: [
           {
-            OR: [
-              { doer_name: { equals: empName, mode: 'insensitive' } },
-              userId ? { doer_id: userId } : {},
-            ],
+            OR: userId
+              ? [{ doer_id: userId }, { doer_id: null, doer_name: { equals: empName, mode: 'insensitive' } }]
+              : [{ doer_name: { equals: empName, mode: 'insensitive' } }],
           },
           {
             planned_date: {
@@ -237,10 +238,9 @@ export class LeaveController {
       where: {
         AND: [
           {
-            OR: [
-              { doer_name: { equals: empName, mode: 'insensitive' } },
-              userId ? { doer_id: userId } : {},
-            ],
+            OR: userId
+              ? [{ doer_id: userId }, { doer_id: null, doer_name: { equals: empName, mode: 'insensitive' } }]
+              : [{ doer_name: { equals: empName, mode: 'insensitive' } }],
           },
           {
             planned_date: {
@@ -338,6 +338,11 @@ export class LeaveController {
     const finalStatus = isGranted(status) ? (granted.length === days.length ? 'approved' : 'partial') : status;
     const grantedDates = new Set(granted.map((d) => d.date));
 
+    // The substitute's ID picks the right person when two employees share a name
+    const backup = leave.substitute_id
+      ? await prisma.employee.findFirst({ where: { employee_id: leave.substitute_id } })
+      : null;
+
     const result = await prisma.$transaction(async (tx) => {
       // 1. If approved and taskDecisions provided, apply delegation transfers
       if (isGranted(status) && Array.isArray(taskDecisions)) {
@@ -347,6 +352,8 @@ export class LeaveController {
             let newDoerId: bigint | null = null;
             if (decision.newDoerId && /^\d+$/.test(decision.newDoerId)) {
               newDoerId = BigInt(decision.newDoerId);
+            } else if (!decision.newDoerName && backup?.user_id) {
+              newDoerId = backup.user_id;
             }
 
             if (decision.taskId.startsWith('cl_')) {
