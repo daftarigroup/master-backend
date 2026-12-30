@@ -5,6 +5,8 @@ import { billPaymentService } from './billPayment.service';
 const n = (v: any) => (v === null || v === undefined ? 0 : Number(v));
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const DAY = 86400000;
+// The rate is quoted per day; one day is this many hours. Bills store the hourly figure (day rate / 8).
+const HOURS_PER_DAY = 8;
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 
 function financialYear(date = new Date()): string {
@@ -13,7 +15,7 @@ function financialYear(date = new Date()): string {
 }
 
 // Hired equipment is billed for a From–To date range: the vendor is paid for max(actual runtime hours, minimum hours) at the
-// hourly rate. The minimum is agreed per month, so it is prorated by days for the range (a full calendar month = the monthly figure).
+// day rate (8 hours = 1 day). The minimum is agreed per month, so it is prorated by days for the range (a full calendar month = the monthly figure).
 // Actual hours are the APPROVED work logs (machine_usage_logs, the Assets > Work Logs screen) of the machine in the range.
 // The legacy `daily_machine_logs` table is NOT read: nothing writes to it any more (no UI posts to it and it holds no
 // rows in production), and reading it is what made every bill come out with actual_hours = 0.
@@ -56,6 +58,7 @@ class EquipmentBillingService {
         min_monthly_hours: minHours || null,
         monthly_rate: monthlyRate || null,
         rate_per_hour: ratePerHour,
+        rate_per_day: ratePerHour === null ? null : r2((monthlyRate / minHours) * HOURS_PER_DAY),
         gst_percent: n(line?.gst_percent),
         // The Work Order carries no rate or minimum hours (own-fleet / fast-tracked line): the biller has to enter both by hand.
         ready: ratePerHour !== null,
@@ -117,11 +120,12 @@ class EquipmentBillingService {
   async preview(q: any) {
     const machineId = String(q?.machine_id || '');
     const minHours = n(q?.min_hours);
-    const rate = n(q?.rate_per_hour);
+    const dayRate = n(q?.rate_per_day);
+    const rate = dayRate / HOURS_PER_DAY;
     const gstPct = n(q?.gst_percent);
     if (!machineId) throw new ApiError(400, 'machine_id is required');
     if (!(minHours > 0)) throw new ApiError(400, 'Minimum monthly hours must be greater than 0');
-    if (!(rate > 0)) throw new ApiError(400, 'Rate per hour must be greater than 0');
+    if (!(rate > 0)) throw new ApiError(400, 'Rate per day must be greater than 0');
     const { start, end, to, days } = this.range(q?.from_date, q?.to_date);
 
     const machine = await prisma.machine.findUnique({
@@ -210,7 +214,8 @@ class EquipmentBillingService {
       billable_hours: billable,
       extra_hours: r2(Math.max(0, actual - periodMin)),
       shortfall_hours: r2(Math.max(0, periodMin - actual)),
-      rate_per_hour: rate,
+      rate_per_hour: r2(rate),
+      rate_per_day: dayRate,
       base_amount: base,
       gst_percent: gstPct,
       gst_amount: gst,
