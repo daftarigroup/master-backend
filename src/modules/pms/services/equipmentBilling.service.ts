@@ -15,7 +15,8 @@ function financialYear(date = new Date()): string {
 }
 
 // Hired equipment is billed for a From–To date range: the vendor is paid for max(actual runtime hours, minimum hours) at the
-// day rate (8 hours = 1 day). The minimum is agreed per month, so it is prorated by days for the range (a full calendar month = the monthly figure).
+// day rate (8 hours = 1 day). The minimum is agreed per month, for 30 days: a full calendar month = the monthly figure,
+// a part month = days x (monthly / 30), i.e. 8 hours a day for 240 hours, and never more than the monthly figure.
 // Actual hours are the APPROVED work logs (machine_usage_logs, the Assets > Work Logs screen) of the machine in the range.
 // The legacy `daily_machine_logs` table is NOT read: nothing writes to it any more (no UI posts to it and it holds no
 // rows in production), and reading it is what made every bill come out with actual_hours = 0.
@@ -87,14 +88,20 @@ class EquipmentBillingService {
     return { start, end, to, days };
   }
 
-  // Each day is worth 1/(days in its month) of the monthly minimum
-  private monthsIn(start: Date, end: Date) {
-    let months = 0;
-    for (let t = start.getTime(); t < end.getTime(); t += DAY) {
+  // Minimum hours for the range, worked out calendar month by calendar month
+  private minimumFor(start: Date, end: Date, monthlyMin: number) {
+    let total = 0;
+    for (let t = start.getTime(); t < end.getTime(); ) {
       const d = new Date(t);
-      months += 1 / new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+      const monthStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+      const nextMonth = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+      const stop = Math.min(nextMonth, end.getTime());
+      const fullMonth = t === monthStart && stop === nextMonth;
+      const days = Math.round((stop - t) / DAY);
+      total += fullMonth ? monthlyMin : Math.min(monthlyMin, (days * monthlyMin) / 30);
+      t = stop;
     }
-    return months;
+    return r2(total);
   }
 
   // Bills made before date ranges have no period_from/to: they cover their whole calendar month
@@ -171,15 +178,17 @@ class EquipmentBillingService {
     if (flagged) warnings.push(`${flagged} of the billed log(s) are flagged (meter reset or continuity gap) — verify the readings.`);
 
     const actual = hoursMachine ? r2(logs.reduce((s, l) => s + n(l.usage), 0)) : 0;
-    const periodMin = r2(minHours * this.monthsIn(start, end));
+    const periodMin = this.minimumFor(start, end, minHours);
     const billable = Math.max(actual, periodMin);
     const base = r2(billable * rate);
     const gst = r2((base * gstPct) / 100);
     const existing = await this.overlapping(prisma, machineId, start, to);
 
     // The machine was on hire for only part of the range: show the covered days so the biller can shorten the dates.
-    const hireFrom = machine.rentalStartAt ? new Date(machine.rentalStartAt) : null;
-    const hireTo = machine.rentalEndAt ? new Date(machine.rentalEndAt) : null;
+    // Hire start/end carry a time of day; count them as whole days (Indian date), both inclusive.
+    const istDay = (d: Date) => Math.floor((d.getTime() + 5.5 * 3600000) / DAY) * DAY;
+    const hireFrom = machine.rentalStartAt ? new Date(istDay(machine.rentalStartAt)) : null;
+    const hireTo = machine.rentalEndAt ? new Date(istDay(machine.rentalEndAt) + DAY) : null;
     const coveredFrom = hireFrom && hireFrom > start ? hireFrom : start;
     const coveredTo = hireTo && hireTo < end ? hireTo : end;
     const coveredDays = Math.max(0, Math.min(days, Math.round((coveredTo.getTime() - coveredFrom.getTime()) / DAY)));
