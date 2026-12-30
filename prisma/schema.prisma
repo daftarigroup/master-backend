@@ -4457,6 +4457,8 @@ model PMSEquipmentBill {
   vendor_name     String?  @db.Text
   period_year     Int
   period_month    Int
+  period_from     DateTime? @db.Date // inclusive; null on old bills = the whole period_year/month
+  period_to       DateTime? @db.Date
   actual_hours    Decimal  @db.Decimal(10, 2)
   min_hours       Decimal  @db.Decimal(10, 2)
   billable_hours  Decimal  @db.Decimal(10, 2)
@@ -4471,7 +4473,7 @@ model PMSEquipmentBill {
   remarks         String?  @db.Text
   created_at      DateTime @default(now())
 
-  @@unique([machine_id, period_year, period_month])
+  @@index([machine_id, period_year, period_month])
   @@index([project_id])
   @@map("pms_equipment_bill")
 }

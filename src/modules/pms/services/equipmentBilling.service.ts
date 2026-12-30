@@ -4,15 +4,18 @@ import { billPaymentService } from './billPayment.service';
 
 const n = (v: any) => (v === null || v === undefined ? 0 : Number(v));
 const r2 = (v: number) => Math.round(v * 100) / 100;
+const DAY = 86400000;
+const iso = (d: Date) => d.toISOString().slice(0, 10);
 
 function financialYear(date = new Date()): string {
   const start = date.getMonth() >= 3 ? date.getFullYear() : date.getFullYear() - 1;
   return `${String(start).slice(-2)}-${String(start + 1).slice(-2)}`;
 }
 
-// Hired equipment is billed monthly: the vendor is paid for max(actual runtime hours, minimum monthly hours) at the hourly rate.
-// Actual hours are the APPROVED work logs (machine_usage_logs, the Assets > Work Logs screen) of the machine in the calendar
-// month. The legacy `daily_machine_logs` table is NOT read: nothing writes to it any more (no UI posts to it and it holds no
+// Hired equipment is billed for a From–To date range: the vendor is paid for max(actual runtime hours, minimum hours) at the
+// hourly rate. The minimum is agreed per month, so it is prorated by days for the range (a full calendar month = the monthly figure).
+// Actual hours are the APPROVED work logs (machine_usage_logs, the Assets > Work Logs screen) of the machine in the range.
+// The legacy `daily_machine_logs` table is NOT read: nothing writes to it any more (no UI posts to it and it holds no
 // rows in production), and reading it is what made every bill come out with actual_hours = 0.
 // Only a machine whose meter counts HOURS can have runtime hours. For a KM or no-meter machine the preview returns 0 actual
 // hours with a warning, so the bill falls back to the minimum hours visibly instead of silently.
@@ -64,22 +67,62 @@ class EquipmentBillingService {
     });
   }
 
-  private range(year: number, month: number) {
-    if (!(year >= 2000 && year <= 2100) || !(month >= 1 && month <= 12)) throw new ApiError(400, 'Valid year and month are required');
-    return { start: new Date(Date.UTC(year, month - 1, 1)), end: new Date(Date.UTC(year, month, 1)) };
+  // Both dates are inclusive; `end` is the day after `to`, for `lt` queries.
+  private range(fromStr: any, toStr: any) {
+    const parse = (v: any) => {
+      const s = String(v || '');
+      const d = new Date(`${s}T00:00:00Z`);
+      return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(d.getTime()) && iso(d) === s ? d : null;
+    };
+    const start = parse(fromStr);
+    const to = parse(toStr);
+    if (!start || !to) throw new ApiError(400, 'Valid From and To dates are required');
+    if (to < start) throw new ApiError(400, 'To date cannot be before From date');
+    const end = new Date(to.getTime() + DAY);
+    const days = Math.round((end.getTime() - start.getTime()) / DAY);
+    if (days > 366) throw new ApiError(400, 'A bill cannot cover more than one year');
+    return { start, end, to, days };
+  }
+
+  // Each day is worth 1/(days in its month) of the monthly minimum
+  private monthsIn(start: Date, end: Date) {
+    let months = 0;
+    for (let t = start.getTime(); t < end.getTime(); t += DAY) {
+      const d = new Date(t);
+      months += 1 / new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    }
+    return months;
+  }
+
+  // Bills made before date ranges have no period_from/to: they cover their whole calendar month
+  private periodOf(b: { period_from: Date | null; period_to: Date | null; period_year: number; period_month: number }) {
+    return {
+      from: b.period_from ?? new Date(Date.UTC(b.period_year, b.period_month - 1, 1)),
+      to: b.period_to ?? new Date(Date.UTC(b.period_year, b.period_month, 0)),
+    };
+  }
+
+  private async overlapping(db: any, machineId: string, start: Date, to: Date): Promise<string | null> {
+    const bills = await db.pMSEquipmentBill.findMany({
+      where: { machine_id: machineId },
+      select: { bill_no: true, period_from: true, period_to: true, period_year: true, period_month: true },
+    });
+    const hit = bills.find((b: any) => {
+      const p = this.periodOf(b);
+      return p.from <= to && p.to >= start;
+    });
+    return hit?.bill_no ?? null;
   }
 
   async preview(q: any) {
     const machineId = String(q?.machine_id || '');
-    const year = Number(q?.year);
-    const month = Number(q?.month);
     const minHours = n(q?.min_hours);
     const rate = n(q?.rate_per_hour);
     const gstPct = n(q?.gst_percent);
     if (!machineId) throw new ApiError(400, 'machine_id is required');
     if (!(minHours > 0)) throw new ApiError(400, 'Minimum monthly hours must be greater than 0');
     if (!(rate > 0)) throw new ApiError(400, 'Rate per hour must be greater than 0');
-    const { start, end } = this.range(year, month);
+    const { start, end, to, days } = this.range(q?.from_date, q?.to_date);
 
     const machine = await prisma.machine.findUnique({
       where: { id: machineId },
@@ -117,38 +160,35 @@ class EquipmentBillingService {
       prisma.machineUsageLog.count({ where: { ...where, status: 'REJECTED' as const } }),
       prisma.machineUsageLog.count({ where: { ...where, status: 'APPROVED' as const, stopReading: null } }),
     ]);
-    if (pendingCount) warnings.push(`${pendingCount} work log(s) in this month are still awaiting approval and are NOT in this bill. Approve them first if they belong here.`);
-    if (rejectedCount) warnings.push(`${rejectedCount} rejected work log(s) in this month were left out.`);
-    if (openCount) warnings.push(`${openCount} work log(s) in this month are still open (no stop reading) and were left out.`);
+    if (pendingCount) warnings.push(`${pendingCount} work log(s) in this period are still awaiting approval and are NOT in this bill. Approve them first if they belong here.`);
+    if (rejectedCount) warnings.push(`${rejectedCount} rejected work log(s) in this period were left out.`);
+    if (openCount) warnings.push(`${openCount} work log(s) in this period are still open (no stop reading) and were left out.`);
     const flagged = logs.filter((l) => l.isFlagged).length;
     if (flagged) warnings.push(`${flagged} of the billed log(s) are flagged (meter reset or continuity gap) — verify the readings.`);
 
     const actual = hoursMachine ? r2(logs.reduce((s, l) => s + n(l.usage), 0)) : 0;
-    const billable = Math.max(actual, minHours);
+    const periodMin = r2(minHours * this.monthsIn(start, end));
+    const billable = Math.max(actual, periodMin);
     const base = r2(billable * rate);
     const gst = r2((base * gstPct) / 100);
-    const existing = await prisma.pMSEquipmentBill.findUnique({
-      where: { machine_id_period_year_period_month: { machine_id: machineId, period_year: year, period_month: month } },
-      select: { bill_no: true },
-    });
+    const existing = await this.overlapping(prisma, machineId, start, to);
 
-    // A month the machine was on hire for only part of: the biller usually has to prorate the minimum hours by hand, so show
-    // the covered days and the prorated figure as a suggestion. The amount above still uses the minimum that was entered.
-    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    // The machine was on hire for only part of the range: show the covered days so the biller can shorten the dates.
     const hireFrom = machine.rentalStartAt ? new Date(machine.rentalStartAt) : null;
     const hireTo = machine.rentalEndAt ? new Date(machine.rentalEndAt) : null;
     const coveredFrom = hireFrom && hireFrom > start ? hireFrom : start;
     const coveredTo = hireTo && hireTo < end ? hireTo : end;
-    const coveredDays = Math.max(0, Math.min(daysInMonth, Math.round((coveredTo.getTime() - coveredFrom.getTime()) / 86400000)));
-    const partialMonth = coveredDays > 0 && coveredDays < daysInMonth;
-    if (partialMonth) {
-      warnings.push(`${machine.name} was on hire for ${coveredDays} of ${daysInMonth} days this month. Prorated minimum would be ${r2((minHours * coveredDays) / daysInMonth)} hrs — adjust "Min hours / month" if the contract prorates.`);
+    const coveredDays = Math.max(0, Math.min(days, Math.round((coveredTo.getTime() - coveredFrom.getTime()) / DAY)));
+    if (coveredDays > 0 && coveredDays < days) {
+      warnings.push(`${machine.name} was on hire for ${coveredDays} of the ${days} days selected. Adjust the From / To dates if only the hired days should be billed.`);
     }
-    if (coveredDays === 0) warnings.push(`${machine.name} has no hire period covering this month in the asset master.`);
+    if (coveredDays === 0) warnings.push(`${machine.name} has no hire period covering these dates in the asset master.`);
 
     return {
       machine: { id: machine.id, name: machine.name, registrationNo: machine.registrationNo, readingUnit: machine.readingUnit, ownershipType: machine.ownershipType },
-      year, month,
+      from_date: iso(start),
+      to_date: iso(to),
+      days,
       logs: logs.map((l) => ({
         id: l.id,
         date: l.logDate,
@@ -165,31 +205,34 @@ class EquipmentBillingService {
       log_count: logs.length,
       excluded_logs: { pending: pendingCount, rejected: rejectedCount, open: openCount },
       actual_hours: actual,
-      min_hours: minHours,
+      monthly_min_hours: minHours,
+      min_hours: periodMin,
       billable_hours: billable,
-      extra_hours: r2(Math.max(0, actual - minHours)),
-      shortfall_hours: r2(Math.max(0, minHours - actual)),
+      extra_hours: r2(Math.max(0, actual - periodMin)),
+      shortfall_hours: r2(Math.max(0, periodMin - actual)),
       rate_per_hour: rate,
       base_amount: base,
       gst_percent: gstPct,
       gst_amount: gst,
       total_amount: r2(base + gst),
-      already_billed: existing?.bill_no ?? null,
-      hire_days_in_month: coveredDays,
-      days_in_month: daysInMonth,
-      prorated_min_hours: partialMonth ? r2((minHours * coveredDays) / daysInMonth) : null,
+      already_billed: existing,
       warnings,
     };
   }
 
   async create(body: any) {
     const p = await this.preview(body);
-    if (p.already_billed) throw new ApiError(409, `${p.machine.name} is already billed for ${p.month}/${p.year} (${p.already_billed})`);
+    if (p.already_billed) throw new ApiError(409, `${p.machine.name} is already billed for some of these dates (${p.already_billed})`);
     const contract = (await this.contracts()).find((c) => c.machine_id === p.machine.id && (!body.po_number || c.po_number === body.po_number));
     if (!contract) throw new ApiError(400, 'This asset has no Work Order. Raise a Work Order for it first');
 
     const prefix = `EQB/${financialYear()}/`;
+    const { start, to } = this.range(p.from_date, p.to_date);
     return prisma.$transaction(async (tx) => {
+      // serialise per machine, so two requests cannot both pass the overlap check
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${p.machine.id}))`;
+      const clash = await this.overlapping(tx, p.machine.id, start, to);
+      if (clash) throw new ApiError(409, `${p.machine.name} is already billed for some of these dates (${clash})`);
       const rows = await tx.pMSEquipmentBill.findMany({ where: { bill_no: { startsWith: prefix } }, select: { bill_no: true } });
       const max = rows.reduce((m, r) => Math.max(m, parseInt(r.bill_no.slice(prefix.length), 10) || 0), 0);
       return tx.pMSEquipmentBill.create({
@@ -202,8 +245,10 @@ class EquipmentBillingService {
           project_id: BigInt(contract.project_id),
           project_name: contract.project_name,
           vendor_name: contract.vendor_name,
-          period_year: p.year,
-          period_month: p.month,
+          period_year: start.getUTCFullYear(),
+          period_month: start.getUTCMonth() + 1,
+          period_from: start,
+          period_to: to,
           actual_hours: p.actual_hours,
           min_hours: p.min_hours,
           billable_hours: p.billable_hours,
@@ -229,6 +274,8 @@ class EquipmentBillingService {
     const rows = await prisma.pMSEquipmentBill.findMany({ where, orderBy: [{ period_year: 'desc' }, { period_month: 'desc' }, { id: 'desc' }] });
     return rows.map((r) => ({
       ...r,
+      period_from: iso(this.periodOf(r).from),
+      period_to: iso(this.periodOf(r).to),
       project_id: r.project_id?.toString() ?? null,
       actual_hours: n(r.actual_hours), min_hours: n(r.min_hours), billable_hours: n(r.billable_hours), extra_hours: n(r.extra_hours),
       rate_per_hour: n(r.rate_per_hour), base_amount: n(r.base_amount), gst_percent: n(r.gst_percent), gst_amount: n(r.gst_amount), total_amount: n(r.total_amount),
@@ -247,7 +294,9 @@ class EquipmentBillingService {
     const bill = await prisma.pMSEquipmentBill.findUnique({ where: { id } });
     if (!bill) throw new ApiError(404, 'Bill not found');
 
-    const { start, end } = this.range(bill.period_year, bill.period_month);
+    const period = this.periodOf(bill);
+    const start = period.from;
+    const end = new Date(period.to.getTime() + DAY);
     const [machine, logs] = await Promise.all([
       prisma.machine.findUnique({
         where: { id: bill.machine_id },
@@ -269,6 +318,8 @@ class EquipmentBillingService {
 
     return {
       ...bill,
+      period_from: iso(period.from),
+      period_to: iso(period.to),
       project_id: bill.project_id?.toString() ?? null,
       actual_hours: n(bill.actual_hours), min_hours: n(bill.min_hours), billable_hours: n(bill.billable_hours), extra_hours: n(bill.extra_hours),
       rate_per_hour: n(bill.rate_per_hour), base_amount: n(bill.base_amount), gst_percent: n(bill.gst_percent), gst_amount: n(bill.gst_amount), total_amount: n(bill.total_amount),
